@@ -2,7 +2,7 @@
 
 A fast Google Calendar view for Obsidian — much lighter than general-purpose calendar plugins (~490 KB).
 
-> 🇺🇦 **Коротко українською:** швидкий календар Google для Obsidian. Двостороння синхронізація з Google Calendar, нотатки до подій без дублікатів, масштаб годин через Ctrl/Shift + прокрутку, нагадування та погода в стилі iPhone. Інтерфейс плагіна — українською.
+> 🇺🇦 **Коротко українською:** швидкий календар Google для Obsidian. Двостороння синхронізація з Google Calendar, кольори подій як у Google, гортання днів свайпом, нотатки до подій без дублікатів, масштаб годин через Ctrl/Shift + прокрутку, нагадування та погода в стилі iPhone. Інтерфейс плагіна — українською.
 
 ## Features
 - **Google Calendar, two-way sync** — view, create, edit, drag & resize, delete. Several calendars, each with its own colour.
@@ -12,7 +12,10 @@ A fast Google Calendar view for Obsidian — much lighter than general-purpose c
 - **Daily note** opens when you click a date.
 - **Reminders** — in-app pop-up plus a system notification. The event's own Google reminders take priority.
 - **iPhone-style weather** — current conditions, a 10-day forecast and an hourly temperature graph you can scrub with a finger or mouse ("feels like", rain, wind, humidity, UV). Weather icons in day headers. Data from [Open-Meteo](https://open-meteo.com), no API key needed.
-- **Mobile layout** — 3-day view and compact controls.
+- **Swipe between days** — swipe left / right on a phone (or scroll horizontally on a trackpad) to move through the calendar. In the 3-day and day views the columns follow your finger and snap to whole days, the hour axis stays in place; week, month and list move by a page.
+- **Event colours synced with Google** — pick one of Google's 11 event colours (or the calendar's colour) when creating or editing an event; it shows up the same in Google Calendar. Calendar colours follow Google too, unless you set your own.
+- **Fast loading** — events are cached per month, neighbouring months are prefetched, edits appear instantly, and the last known events and weather show right away after a restart (even offline), then refresh in the background.
+- **Mobile layout** — 3-day view and compact controls; swiping on the calendar or the weather panel no longer opens Obsidian's side menus.
 
 The interface language is Ukrainian.
 

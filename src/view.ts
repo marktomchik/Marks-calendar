@@ -6,14 +6,15 @@ import timeGridPlugin from "@fullcalendar/timegrid";
 import listPlugin from "@fullcalendar/list";
 import interactionPlugin from "@fullcalendar/interaction";
 import type MarkCalendarPlugin from "./main";
-import { EVENT_COLORS } from "./google";
+import { EVENT_COLORS, textColorFor } from "./google";
 import type { CalEvent } from "./store";
 import { ymd } from "./store";
 import { EventDetailsModal, EventEditModal } from "./modal";
 import { WeatherPanel } from "./weatherPanel";
-import { icon as wIcon } from "./weather";
+import { icon as wIcon, type Forecast } from "./weather";
 import { VIEW_LABELS } from "./settings";
 import { TimeZoom, ZOOM_STEP } from "./zoom";
+import { SwipeNav } from "./swipe";
 
 export const VIEW_TYPE = "mark-calendar-view";
 
@@ -26,6 +27,8 @@ export class CalendarView extends ItemView {
   private byKey = new Map<string, CalEvent>();
   private zoom: TimeZoom | null = null;
   private zoomSaveTimer = 0;
+  private swipe: SwipeNav | null = null;
+  private prefetchTimer = 0;
 
   constructor(leaf: WorkspaceLeaf, private plugin: MarkCalendarPlugin) {
     super(leaf);
@@ -42,9 +45,12 @@ export class CalendarView extends ItemView {
     root.toggleClass("mc-mobile", Platform.isMobile);
 
     const s = this.plugin.settings;
+    const mobile = Platform.isMobile;
     if (s.weatherEnabled) {
       this.weather = new WeatherPanel(root, () => s.weatherCity, () => this.loadWeather(true));
       this.weather.setVisible(s.weatherPanelOpen);
+      // Scrubbing the forecast or scrolling the day chips must not open Obsidian's side menus.
+      if (mobile) this.plugin.swipeGuard.protect(this.weather.el, (el, t, fn, o) => this.registerDomEvent(el, t, fn, o), true);
     }
 
     if (!this.plugin.google.connected) {
@@ -54,7 +60,6 @@ export class CalendarView extends ItemView {
     }
 
     const calEl = root.createDiv({ cls: "mc-calendar" });
-    const mobile = Platform.isMobile;
     const views = "dayGridMonth,timeGridWeek,timeGridThreeDay,timeGridDay,listWeek";
 
     this.calendar = new Calendar(calEl, {
@@ -121,6 +126,12 @@ export class CalendarView extends ItemView {
         else this.calendar?.changeView("timeGridDay", date);
       },
       dayHeaderContent: (arg) => this.dayHeader(arg.date, arg.text),
+      datesSet: (arg) => {
+        this.swipe?.onDatesSet();
+        // Load the neighbouring months quietly, so the next swipe shows events at once.
+        window.clearTimeout(this.prefetchTimer);
+        this.prefetchTimer = window.setTimeout(() => this.plugin.store.prefetch(arg.start, arg.end), 400);
+      },
     });
     this.calendar.render();
     this.addWeatherButton(calEl);
@@ -139,6 +150,16 @@ export class CalendarView extends ItemView {
       },
     });
     this.registerDomEvent(calEl, "wheel", this.zoom.onWheel, { passive: false, capture: true });
+
+    // Swipe left / right (phone) or horizontal trackpad scroll (computer) between days.
+    this.swipe = new SwipeNav({
+      calEl,
+      getCalendar: () => this.calendar,
+      enabled: () => s.swipeNav,
+      onHold: () => this.plugin.swipeGuard.hold(),
+      onRelease: () => this.plugin.swipeGuard.release(),
+    });
+    this.swipe.attach((el, t, fn, o) => this.registerDomEvent(el, t, fn, o), mobile);
 
     this.resizeObs = new ResizeObserver(() => this.calendar?.updateSize());
     this.resizeObs.observe(calEl);
@@ -183,6 +204,9 @@ export class CalendarView extends ItemView {
 
   async onClose(): Promise<void> {
     this.unsub?.();
+    this.swipe?.destroy();
+    this.swipe = null;
+    window.clearTimeout(this.prefetchTimer);
     this.resizeObs?.disconnect();
     this.zoom?.destroy();
     this.zoom = null;
@@ -193,8 +217,7 @@ export class CalendarView extends ItemView {
   }
 
   refresh(): void {
-    this.plugin.store.invalidate(false);
-    this.calendar?.refetchEvents();
+    this.plugin.store.refresh();
     if (this.plugin.settings.weatherEnabled) this.loadWeather(true);
   }
 
@@ -222,6 +245,7 @@ export class CalendarView extends ItemView {
       allDay: ev.allDay,
       backgroundColor: color,
       borderColor: color,
+      textColor: textColorFor(color),
       editable: !ro,
       extendedProps: { calendarId: ev.calendarId },
     };
@@ -236,8 +260,8 @@ export class CalendarView extends ItemView {
       ? { start: { date: ymd(e.start), dateTime: null, timeZone: null }, end: { date: ymd(end), dateTime: null, timeZone: null } }
       : { start: { dateTime: e.start.toISOString(), date: null, timeZone: tz }, end: { dateTime: end.toISOString(), date: null, timeZone: tz } };
     try {
-      await this.plugin.google.patchEvent(ev.calendarId, ev.g.id, patch);
-      this.plugin.store.invalidate();
+      const updated = await this.plugin.google.patchEvent(ev.calendarId, ev.g.id, patch);
+      this.plugin.store.upsert(ev.calendarId, updated);
     } catch (err: any) {
       revert();
       new Notice(`Не вдалося перемістити: ${err.message ?? err}`);
@@ -280,18 +304,25 @@ export class CalendarView extends ItemView {
 
   private async loadWeather(force: boolean): Promise<void> {
     const s = this.plugin.settings;
+    // Show the last known forecast right away (also offline), then refresh it.
+    const cached = !force ? this.plugin.weather.cachedFor(s.weatherLat, s.weatherLon) : null;
+    if (cached) this.showWeather(cached);
     try {
       const f = await this.plugin.weather.get(s.weatherLat, s.weatherLon, force);
-      this.weather?.update(f);
-      if (this.weatherPill) {
-        this.weatherPill.empty();
-        setIcon(this.weatherPill.createSpan({ cls: "mc-pill-ico" }), wIcon(f.current.code, f.current.isDay));
-        this.weatherPill.createSpan({ text: `${Math.round(f.current.temp)}°` });
-      }
-      // Re-render day headers with weather icons.
-      this.calendar?.setOption("dayHeaderContent", (arg) => this.dayHeader(arg.date, arg.text));
+      if (f !== cached) this.showWeather(f);
     } catch (e: any) {
-      this.weather?.showError(e.message ?? String(e));
+      if (!cached) this.weather?.showError(e.message ?? String(e));
     }
+  }
+
+  private showWeather(f: Forecast): void {
+    this.weather?.update(f);
+    if (this.weatherPill) {
+      this.weatherPill.empty();
+      setIcon(this.weatherPill.createSpan({ cls: "mc-pill-ico" }), wIcon(f.current.code, f.current.isDay));
+      this.weatherPill.createSpan({ text: `${Math.round(f.current.temp)}°` });
+    }
+    // Re-render day headers with weather icons.
+    this.calendar?.setOption("dayHeaderContent", (arg) => this.dayHeader(arg.date, arg.text));
   }
 }

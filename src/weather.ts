@@ -38,9 +38,13 @@ export class WeatherService {
   private cache: { key: string; data: Forecast } | null = null;
   private pending: Promise<Forecast> | null = null;
 
+  /** `storageKey` keeps the last forecast across restarts, so the panel isn't empty while offline / loading. */
+  constructor(private storageKey = "") {}
+
   async get(lat: number, lon: number, force = false): Promise<Forecast> {
     const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
-    if (!force && this.cache?.key === key && Date.now() - this.cache.data.fetchedAt < TTL) return this.cache.data;
+    const cached = this.cached(key);
+    if (!force && cached && Date.now() - cached.fetchedAt < TTL) return cached;
     if (this.pending) return this.pending;
     this.pending = this.fetch(lat, lon).then((data) => {
       this.cache = { key, data };
@@ -54,6 +58,22 @@ export class WeatherService {
     return this.cache?.data ?? null;
   }
 
+  /** Last known forecast for this place, possibly old (shown instantly, then refreshed). */
+  cached(key?: string): Forecast | null {
+    if (!this.cache && this.storageKey) {
+      try {
+        const saved = JSON.parse(window.localStorage.getItem(this.storageKey) ?? "null");
+        if (saved?.raw) this.cache = { key: saved.key, data: parse(saved.raw, saved.at) };
+      } catch { /* ignore */ }
+    }
+    if (!this.cache || (key && this.cache.key !== key)) return null;
+    return this.cache.data;
+  }
+
+  cachedFor(lat: number, lon: number): Forecast | null {
+    return this.cached(`${lat.toFixed(3)},${lon.toFixed(3)}`);
+  }
+
   private async fetch(lat: number, lon: number): Promise<Forecast> {
     const url = "https://api.open-meteo.com/v1/forecast?" + new URLSearchParams({
       latitude: String(lat),
@@ -65,38 +85,46 @@ export class WeatherService {
       forecast_days: "10",
     });
     const j = (await requestUrl({ url })).json;
-    const h = j.hourly, d = j.daily, c = j.current;
-    const hours: HourPoint[] = h.time.map((t: string, i: number) => ({
-      time: new Date(t),
-      temp: h.temperature_2m[i],
-      feels: h.apparent_temperature[i],
-      precipProb: h.precipitation_probability[i] ?? 0,
-      code: h.weather_code[i],
-      wind: h.wind_speed_10m[i],
-      humidity: h.relative_humidity_2m[i],
-      uv: h.uv_index[i] ?? 0,
-      isDay: !!h.is_day[i],
-    }));
-    const days: DayPoint[] = d.time.map((t: string, i: number) => ({
-      date: t,
-      code: d.weather_code[i],
-      max: d.temperature_2m_max[i],
-      min: d.temperature_2m_min[i],
-      precipProb: d.precipitation_probability_max[i] ?? 0,
-      sunrise: new Date(d.sunrise[i]),
-      sunset: new Date(d.sunset[i]),
-      uvMax: d.uv_index_max[i] ?? 0,
-    }));
-    return {
-      fetchedAt: Date.now(),
-      current: {
-        temp: c.temperature_2m, feels: c.apparent_temperature, code: c.weather_code,
-        wind: c.wind_speed_10m, humidity: c.relative_humidity_2m, isDay: !!c.is_day, precip: c.precipitation,
-      },
-      hours,
-      days,
-    };
+    const at = Date.now();
+    if (this.storageKey) {
+      try { window.localStorage.setItem(this.storageKey, JSON.stringify({ key: `${lat.toFixed(3)},${lon.toFixed(3)}`, at, raw: j })); } catch { /* ignore */ }
+    }
+    return parse(j, at);
   }
+}
+
+function parse(j: any, fetchedAt: number): Forecast {
+  const h = j.hourly, d = j.daily, c = j.current;
+  const hours: HourPoint[] = h.time.map((t: string, i: number) => ({
+    time: new Date(t),
+    temp: h.temperature_2m[i],
+    feels: h.apparent_temperature[i],
+    precipProb: h.precipitation_probability[i] ?? 0,
+    code: h.weather_code[i],
+    wind: h.wind_speed_10m[i],
+    humidity: h.relative_humidity_2m[i],
+    uv: h.uv_index[i] ?? 0,
+    isDay: !!h.is_day[i],
+  }));
+  const days: DayPoint[] = d.time.map((t: string, i: number) => ({
+    date: t,
+    code: d.weather_code[i],
+    max: d.temperature_2m_max[i],
+    min: d.temperature_2m_min[i],
+    precipProb: d.precipitation_probability_max[i] ?? 0,
+    sunrise: new Date(d.sunrise[i]),
+    sunset: new Date(d.sunset[i]),
+    uvMax: d.uv_index_max[i] ?? 0,
+  }));
+  return {
+    fetchedAt,
+    current: {
+      temp: c.temperature_2m, feels: c.apparent_temperature, code: c.weather_code,
+      wind: c.wind_speed_10m, humidity: c.relative_humidity_2m, isDay: !!c.is_day, precip: c.precipitation,
+    },
+    hours,
+    days,
+  };
 }
 
 export async function searchPlaces(q: string): Promise<Place[]> {

@@ -37,6 +37,7 @@ function smoothPath(pts: [number, number][]): string {
 
 export class WeatherPanel {
   private root: HTMLElement;
+  get el(): HTMLElement { return this.root; }
   private data: Forecast | null = null;
   private dayIdx = 0;
   private resize: ResizeObserver;

@@ -1,6 +1,5 @@
 import { App, Modal, Notice, Platform, Setting } from "obsidian";
 import qrcode from "qrcode-generator";
-import jsQR from "jsqr";
 import type MarkCalendarPlugin from "./main";
 
 /**
@@ -162,6 +161,8 @@ async function decodeQr(img: HTMLImageElement): Promise<string | null> {
     if (!ctx) return null;
     ctx.drawImage(img, 0, 0, w, h);
     const data = ctx.getImageData(0, 0, w, h);
+    // Loaded only when needed: keeps ~130 KB of decoder out of every plugin start.
+    const jsQR = (await import("jsqr")).default;
     const res = jsQR(data.data, w, h, { inversionAttempts: "attemptBoth" });
     if (res?.data) return res.data;
   }

@@ -51,6 +51,11 @@ export class LinkedNotes {
     for (const k of this.keysFromFrontmatter(fm)) this.index.set(k, f.path);
   }
 
+  /** Builds the index in the background (call once the vault is loaded). */
+  ready(): Promise<void> {
+    return this.ensureIndex();
+  }
+
   private ensureIndex(): Promise<void> {
     if (!this.built) {
       this.built = (async () => {

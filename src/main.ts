@@ -2,6 +2,7 @@ import { App, moment, normalizePath, Notice, Platform, Plugin, PluginSettingTab,
 import { DEFAULT_SETTINGS, DEFAULT_TEMPLATE, Settings, VIEW_LABELS, CalendarInfo } from "./settings";
 import { GoogleClient } from "./google";
 import { EventStore, CalEvent } from "./store";
+import { SidebarSwipeGuard } from "./swipeGuard";
 import { LinkedNotes } from "./notes";
 import { Reminders } from "./reminders";
 import { WeatherService, searchPlaces } from "./weather";
@@ -15,7 +16,8 @@ export default class MarkCalendarPlugin extends Plugin {
   google!: GoogleClient;
   store!: EventStore;
   notes!: LinkedNotes;
-  weather = new WeatherService();
+  weather!: WeatherService;
+  swipeGuard!: SidebarSwipeGuard;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -32,7 +34,17 @@ export default class MarkCalendarPlugin extends Plugin {
       getTokens: () => this.settings.tokens,
       setTokens: async (t) => { this.settings.tokens = t; await this.saveSettings(); },
     });
-    this.store = new EventStore(this.google, () => this.settings.calendars);
+    const vault = this.app.vault.getName();
+    this.store = new EventStore(
+      this.google, () => this.settings.calendars,
+      () => `mark-calendar-events:${vault}`, () => this.settings.tokens?.email ?? "",
+    );
+    this.weather = new WeatherService(`mark-calendar-weather:${vault}`);
+    // Stops Obsidian's swipe-to-open-sidebar while a finger is on the weather panel or the calendar.
+    this.swipeGuard = new SidebarSwipeGuard(this.app);
+    if (Platform.isMobile) {
+      try { this.swipeGuard.install(); } catch (e) { console.warn("[mark-calendar] swipe guard", e); }
+    }
     this.notes = new LinkedNotes(this.app, () => this.settings.notesFolder, () => this.settings.noteTemplate);
     this.notes.register((ref) => this.registerEvent(ref));
 
@@ -66,13 +78,29 @@ export default class MarkCalendarPlugin extends Plugin {
       (id) => this.registerInterval(id),
     ).start();
 
-    // Periodic background refresh of open views.
+    // Periodic background refresh of open views (cached events stay on screen meanwhile).
     this.registerInterval(window.setInterval(() => {
-      if (this.views().length) this.store.invalidate();
+      if (this.views().length && !document.hidden) this.store.refresh();
     }, Math.max(1, this.settings.refreshMinutes) * 60_000));
+    // Phone: returning to Obsidian re-checks events that may have changed meanwhile.
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (!document.hidden && this.views().length && this.store.hasStale()) this.store.rerender();
+    });
+
+    this.app.workspace.onLayoutReady(() => {
+      // Build the event → note index early, so 📝 markers appear on the first render.
+      window.setTimeout(() => this.notes.ready().then(() => this.store.rerender()), 300);
+      // Keep calendar names / colours in sync with Google (at most twice a day).
+      if (this.google.connected && Date.now() - (this.settings.calendarsSyncedAt || 0) > 12 * 3_600_000) {
+        window.setTimeout(() => this.refreshCalendarList().catch((e) => console.warn("[mark-calendar] calendar list", e)), 3000);
+      }
+    });
   }
 
-  onunload(): void { /* views are detached by Obsidian */ }
+  onunload(): void {
+    this.swipeGuard?.uninstall();
+    this.store?.save();
+  }
 
   async loadSettings(): Promise<void> {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
@@ -167,11 +195,13 @@ export default class MarkCalendarPlugin extends Plugin {
           const patch: any = { ...body };
           if (body.start?.date) { patch.start = { ...body.start, dateTime: null, timeZone: null }; patch.end = { ...body.end, dateTime: null, timeZone: null }; }
           else { patch.start = { ...body.start, date: null }; patch.end = { ...body.end, date: null }; }
-          await this.google.patchEvent(existing.calendarId, existing.g.id, patch);
+          const updated = await this.google.patchEvent(existing.calendarId, existing.g.id, patch);
+          this.store.upsert(existing.calendarId, updated);
         } else {
           if (!calendarId) throw new Error("Немає календаря для запису — підключіть Google у налаштуваннях");
           const created = await this.google.insertEvent(calendarId, body);
           if (!created?.id) throw new Error("Google не повернув створену подію");
+          this.store.upsert(calendarId, created);
           const cal = this.calendarById(calendarId);
           if (cal && !cal.enabled) {
             cal.enabled = true;
@@ -181,11 +211,10 @@ export default class MarkCalendarPlugin extends Plugin {
             new Notice(`Подію створено${cal ? ` у «${cal.name}»` : ""} ✅`);
           }
         }
-        this.store.invalidate();
       },
       remove: async (ev) => {
         await this.google.deleteEvent(ev.calendarId, ev.g.id);
-        this.store.invalidate();
+        this.store.removeEvent(ev.calendarId, ev.g.id);
       },
       openNote: (ev) => this.openNote(ev),
     };
@@ -196,13 +225,18 @@ export default class MarkCalendarPlugin extends Plugin {
     const old = new Map(this.settings.calendars.map((c) => [c.id, c]));
     this.settings.calendars = fresh.map((c) => {
       const o = old.get(c.id);
-      return o ? { ...c, enabled: o.enabled, color: o.color } : c;
+      if (!o) return c;
+      // Follow the colour from Google unless it was changed here. Older settings have no flag:
+      // treat a colour that differs from Google's as the user's own.
+      const custom = o.customColor ?? (o.color !== (o.googleColor ?? c.color));
+      return { ...c, enabled: o.enabled, color: custom ? o.color : c.color, customColor: custom };
     });
+    this.settings.calendarsSyncedAt = Date.now();
     if (!this.calendarById(this.settings.defaultCalendarId)?.enabled) {
       this.settings.defaultCalendarId = this.pickDefaultCalendar();
     }
     await this.saveSettings();
-    this.store.invalidate();
+    this.store.rerender();
   }
 }
 
@@ -249,7 +283,7 @@ class MarkCalendarSettingTab extends PluginSettingTab {
         try { await p.refreshCalendarList(); this.display(); } catch (e: any) { new Notice(e.message); }
       }));
       acc.addButton((b) => b.setButtonText("Відключити").setWarning().onClick(async () => {
-        await p.google.disconnect(); s.calendars = []; await save(); p.store.invalidate(); this.display();
+        await p.google.disconnect(); s.calendars = []; await save(); p.store.clear(); this.display();
       }));
     } else {
       if (!Platform.isDesktopApp) {
@@ -302,12 +336,23 @@ class MarkCalendarSettingTab extends PluginSettingTab {
 
     if (s.calendars.length) {
       new Setting(containerEl).setName("Календарі").setHeading();
+      containerEl.createDiv({
+        cls: "setting-item-description",
+        text: "Кольори календарів беруться з Google і оновлюються самі. Якщо змінити колір тут — він залишиться вашим (↺ повертає колір Google). Колір окремої події — у вікні «Редагувати».",
+      });
       for (const c of s.calendars) {
-        new Setting(containerEl)
+        const row = new Setting(containerEl)
           .setName(c.name)
-          .setDesc(c.readOnly ? "лише перегляд" : "")
-          .addColorPicker((cp) => cp.setValue(c.color).onChange(async (v) => { c.color = v; await save(); p.store.invalidate(); }))
-          .addToggle((t) => t.setValue(c.enabled).onChange(async (v) => { c.enabled = v; await save(); p.store.invalidate(); }));
+          .setDesc(c.readOnly ? "лише перегляд" : "");
+        if (c.customColor && c.googleColor && c.googleColor !== c.color) {
+          row.addExtraButton((b) => b.setIcon("rotate-ccw").setTooltip("Повернути колір з Google").onClick(async () => {
+            c.color = c.googleColor!; c.customColor = false; await save(); p.store.rerender(); this.display();
+          }));
+        }
+        row.addColorPicker((cp) => cp.setValue(c.color).onChange(async (v) => {
+            c.color = v; c.customColor = v !== c.googleColor; await save(); p.store.rerender();
+          }))
+          .addToggle((t) => t.setValue(c.enabled).onChange(async (v) => { c.enabled = v; await save(); p.store.rerender(); }));
       }
       new Setting(containerEl).setName("Календар для нових подій").addDropdown((d) => {
         s.calendars.filter((c) => !c.readOnly).forEach((c) => d.addOption(c.id, c.name));
@@ -336,6 +381,10 @@ class MarkCalendarSettingTab extends PluginSettingTab {
     timeSetting("Показувати з", () => s.slotMinTime, (v) => (s.slotMinTime = v || "00:00"));
     timeSetting("Показувати до", () => s.slotMaxTime === "24:00" ? "23:59" : s.slotMaxTime, (v) => (s.slotMaxTime = !v || v === "23:59" ? "24:00" : v));
     timeSetting("Прокрутити до", () => s.scrollTime, (v) => (s.scrollTime = v || "08:00"));
+    new Setting(containerEl)
+      .setName("Гортати свайпом")
+      .setDesc("Телефон: проведіть пальцем вліво / вправо по календарю. Комп'ютер: горизонтальна прокрутка трекпадом. У режимі «3 дні» можна зсунути на 1–2 дні.")
+      .addToggle((t) => t.setValue(s.swipeNav).onChange(async (v) => { s.swipeNav = v; await save(); }));
     new Setting(containerEl).setName("Оновлювати події кожні (хв)").addSlider((sl) =>
       sl.setLimits(1, 30, 1).setValue(s.refreshMinutes).setDynamicTooltip().onChange(async (v) => { s.refreshMinutes = v; await save(); }));
     containerEl.createDiv({ cls: "setting-item-description", text: "Зміни вигляду застосуються після повторного відкриття календаря." });

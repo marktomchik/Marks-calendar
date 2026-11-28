@@ -5,6 +5,9 @@ export interface CalendarInfo {
   enabled: boolean;
   readOnly: boolean;
   primary?: boolean;
+  /** Colour of the calendar in Google; `color` follows it unless the user picked their own. */
+  googleColor?: string;
+  customColor?: boolean;
 }
 
 export interface GoogleTokens {
@@ -28,6 +31,10 @@ export interface Settings {
   slotMaxTime: string;
   scrollTime: string;
   refreshMinutes: number;
+  /** Swipe left / right (or a horizontal trackpad scroll) to go to the previous / next days. */
+  swipeNav: boolean;
+  /** When the calendar list (names, colours) was last synced from Google. */
+  calendarsSyncedAt: number;
   /** Vertical zoom of the time grid (1 = default), separately for desktop and mobile. */
   timeZoom: number;
   timeZoomMobile: number;
@@ -63,6 +70,8 @@ export const DEFAULT_SETTINGS: Settings = {
   slotMaxTime: "24:00",
   scrollTime: "08:00",
   refreshMinutes: 5,
+  swipeNav: true,
+  calendarsSyncedAt: 0,
   timeZoom: 1,
   timeZoomMobile: 1,
 

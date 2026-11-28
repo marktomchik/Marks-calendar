@@ -17,8 +17,10 @@ export interface GEvent {
   summary?: string;
   description?: string;
   location?: string;
-  colorId?: string;
+  colorId?: string | null;
   htmlLink?: string;
+  updated?: string;
+  etag?: string;
   recurringEventId?: string;
   iCalUID?: string;
   start: { date?: string; dateTime?: string; timeZone?: string };
@@ -55,6 +57,9 @@ function form(data: Record<string, string>): string {
 const MANUAL_REDIRECT = "http://127.0.0.1:53682";
 const PENDING_KEY = "mark-calendar-oauth-pending";
 interface PendingAuth { verifier: string; state: string; redirectUri: string; at: number }
+
+const EVENT_FIELDS = "nextPageToken,items(id,status,summary,description,location,colorId,htmlLink,recurringEventId,iCalUID,"
+  + "start,end,originalStartTime,reminders,updated,etag)";
 
 export class GoogleClient {
   private refreshing: Promise<string> | null = null;
@@ -276,6 +281,7 @@ export class GoogleClient {
       id: c.id,
       name: c.summaryOverride ?? c.summary ?? c.id,
       color: c.backgroundColor ?? "#4ca8df",
+      googleColor: c.backgroundColor ?? "#4ca8df",
       enabled: !!c.primary || !!c.selected,
       readOnly: !(c.accessRole === "owner" || c.accessRole === "writer"),
       primary: !!c.primary,
@@ -291,6 +297,8 @@ export class GoogleClient {
         timeMax: timeMax.toISOString(),
         singleEvents: "true",
         maxResults: "2500",
+        // Only the fields the plugin uses: several times less JSON to download and parse on a phone.
+        fields: EVENT_FIELDS,
         ...(pageToken ? { pageToken } : {}),
       });
       const res = await this.call("GET", `/calendars/${encodeURIComponent(calendarId)}/events?${q}`);
@@ -313,8 +321,27 @@ export class GoogleClient {
   }
 }
 
-/** Google's fixed event colour palette (colorId 1–11). */
+/** Google's fixed event colour palette (colorId 1–11), as shown in Google Calendar. */
 export const EVENT_COLORS: Record<string, string> = {
   "1": "#7986cb", "2": "#33b679", "3": "#8e24aa", "4": "#e67c73", "5": "#f6bf26", "6": "#f4511e",
   "7": "#039be5", "8": "#616161", "9": "#3f51b5", "10": "#0b8043", "11": "#d50000",
 };
+
+/** Names of the event colours, same as in the Ukrainian Google Calendar. */
+export const EVENT_COLOR_NAMES: Record<string, string> = {
+  "1": "Лаванда", "2": "Шавлія", "3": "Виноград", "4": "Фламінго", "5": "Банан", "6": "Мандарин",
+  "7": "Павич", "8": "Графіт", "9": "Чорниця", "10": "Базилік", "11": "Томат",
+};
+
+/** Order of the colours in Google's picker. */
+export const EVENT_COLOR_ORDER = ["11", "4", "6", "5", "2", "10", "7", "9", "1", "3", "8"];
+
+/** Dark text on light backgrounds (e.g. «Банан»), white text otherwise. */
+export function textColorFor(hex: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return "#ffffff";
+  const n = parseInt(m[1], 16);
+  const lin = (c: number) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const L = 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  return L > 0.45 ? "#1f1f1f" : "#ffffff";
+}

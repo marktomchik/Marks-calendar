@@ -1,5 +1,5 @@
-import { App, Modal, Notice, Setting } from "obsidian";
-import type { GEvent } from "./google";
+import { App, Modal, Notice, Platform, Setting, setIcon } from "obsidian";
+import { EVENT_COLOR_NAMES, EVENT_COLOR_ORDER, EVENT_COLORS, GEvent } from "./google";
 import type { CalendarInfo } from "./settings";
 import type { CalEvent } from "./store";
 import { ymd } from "./store";
@@ -80,6 +80,9 @@ export class EventEditModal extends Modal {
   private start = "09:00";
   private end = "10:00";
   private calendarId: string;
+  /** Google colorId ("1"–"11"), or "" = colour of the calendar. */
+  private colorId = "";
+  private colorsEl!: HTMLElement;
 
   constructor(app: App, private actions: EventModalActions, private init: { existing?: CalEvent; start?: Date; end?: Date; allDay?: boolean }) {
     super(app);
@@ -87,6 +90,7 @@ export class EventEditModal extends Modal {
     this.calendarId = ex?.calendarId ?? actions.defaultCalendarId ?? actions.calendars[0]?.id;
     if (ex) {
       this.title = ex.g.summary ?? "";
+      this.colorId = ex.g.colorId ?? "";
       this.location = ex.g.location ?? "";
       this.description = ex.g.description ?? "";
       this.allDay = ex.allDay;
@@ -121,9 +125,14 @@ export class EventEditModal extends Modal {
     if (writable.length > 1 && !this.init.existing) {
       new Setting(contentEl).setName("Календар").addDropdown((d) => {
         writable.forEach((c) => d.addOption(c.id, c.name));
-        d.setValue(this.calendarId).onChange((v) => (this.calendarId = v));
+        d.setValue(this.calendarId).onChange((v) => { this.calendarId = v; this.renderColors(); });
       });
     }
+
+    const colorRow = new Setting(contentEl).setName("Колір").setClass("mc-color-setting");
+    this.colorsEl = colorRow.controlEl.createDiv({ cls: "mc-colors" });
+    if (Platform.isMobile) this.modalEl.addClass("mc-mobile-modal");
+    this.renderColors();
 
     new Setting(contentEl).setName("Весь день").addToggle((t) => t.setValue(this.allDay).onChange((v) => { this.allDay = v; this.renderTimes(); }));
     this.timesEl = contentEl.createDiv();
@@ -139,6 +148,29 @@ export class EventEditModal extends Modal {
   }
 
   private timesEl!: HTMLElement;
+
+  /** Google's 11 event colours plus "calendar colour", with the name of the chosen one. */
+  private renderColors(): void {
+    const el = this.colorsEl;
+    if (!el) return;
+    el.empty();
+    const calColor = this.actions.calendars.find((c) => c.id === this.calendarId)?.color ?? "#4ca8df";
+    const options: [string, string, string][] = [
+      ["", calColor, "Колір календаря"],
+      ...EVENT_COLOR_ORDER.map((id) => [id, EVENT_COLORS[id], EVENT_COLOR_NAMES[id]] as [string, string, string]),
+    ];
+    for (const [id, hex, name] of options) {
+      const b = el.createEl("button", { cls: "mc-color" + (id ? "" : " mc-color-default") });
+      b.style.background = hex;
+      b.setAttr("aria-label", name);
+      b.setAttr("title", name);
+      b.setAttr("type", "button");
+      if (id === this.colorId) { b.addClass("is-selected"); setIcon(b, "check"); }
+      b.onclick = (e) => { e.preventDefault(); this.colorId = id; this.renderColors(); };
+    }
+    const chosen = options.find(([id]) => id === this.colorId) ?? options[0];
+    el.createDiv({ cls: "mc-color-name", text: chosen[2] });
+  }
 
   private renderTimes(): void {
     const el = this.timesEl;
@@ -171,6 +203,8 @@ export class EventEditModal extends Modal {
     body.summary = this.title.trim();
     body.location = this.location;
     body.description = this.description;
+    if (this.colorId) body.colorId = this.colorId;
+    else if (this.init.existing?.g.colorId) body.colorId = null; // back to the calendar's colour
     this.saving = true;
     try {
       await this.actions.save(this.calendarId, body, this.init.existing);
