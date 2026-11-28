@@ -328,7 +328,7 @@ class MarkCalendarSettingTab extends PluginSettingTab {
       t.setValue(s.notesFolder).onChange(async (v) => { s.notesFolder = v.trim(); p.notes.reset(); await save(); }));
     new Setting(containerEl)
       .setName("Шаблон нотатки")
-      .setDesc("Змінні: {{title}} {{date}} {{isoDate}} {{time}} {{location}} {{calendar}} {{description}} {{link}}")
+      .setDesc("Змінні: {{title}} {{date}} {{isoDate}} {{time}} {{duration}} {{location}} {{calendar}} {{description}} {{link}}")
       .addTextArea((t) => {
         t.setValue(s.noteTemplate).onChange(async (v) => { s.noteTemplate = v; await save(); });
         t.inputEl.rows = 7;

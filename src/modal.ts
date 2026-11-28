@@ -3,7 +3,7 @@ import type { GEvent } from "./google";
 import type { CalendarInfo } from "./settings";
 import type { CalEvent } from "./store";
 import { ymd } from "./store";
-import { timeString } from "./notes";
+import { durationString, timeString } from "./notes";
 
 export interface EventModalActions {
   calendars: CalendarInfo[];
@@ -36,6 +36,7 @@ export class EventDetailsModal extends Modal {
     const fmt = new Intl.DateTimeFormat("uk-UA", { weekday: "long", day: "numeric", month: "long" });
     const rows: [string, string][] = [
       ["📅", `${fmt.format(ev.start)} · ${timeString(ev)}`],
+      ["⏱", `Тривалість: ${durationString(ev)}`],
       ["🗂", this.calName],
     ];
     if (ev.g.location) rows.push(["📍", ev.g.location]);

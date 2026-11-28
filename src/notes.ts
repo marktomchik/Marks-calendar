@@ -145,6 +145,30 @@ export function timeString(ev: CalEvent): string {
   return `${timeFmt.format(ev.start)} – ${timeFmt.format(ev.end)}`;
 }
 
+function daysWord(n: number): string {
+  const a = n % 10, b = n % 100;
+  if (a === 1 && b !== 11) return "день";
+  if (a >= 2 && a <= 4 && (b < 12 || b > 14)) return "дні";
+  return "днів";
+}
+
+/** Human-readable duration, e.g. "1 год 30 хв", "45 хв", "3 дні". */
+export function durationString(ev: CalEvent): string {
+  const ms = ev.end.getTime() - ev.start.getTime();
+  if (ev.allDay) {
+    const days = Math.max(1, Math.round(ms / 86_400_000));
+    return `${days} ${daysWord(days)}`;
+  }
+  let min = Math.max(0, Math.round(ms / 60_000));
+  const d = Math.floor(min / 1440); min -= d * 1440;
+  const h = Math.floor(min / 60); min -= h * 60;
+  const parts: string[] = [];
+  if (d) parts.push(`${d} ${daysWord(d)}`);
+  if (h) parts.push(`${h} год`);
+  if (min || !parts.length) parts.push(`${min} хв`);
+  return parts.join(" ");
+}
+
 export function renderTemplate(tpl: string, ev: CalEvent, calendarName: string): string {
   const vars: Record<string, string> = {
     title: ev.g.summary ?? "",
@@ -152,6 +176,7 @@ export function renderTemplate(tpl: string, ev: CalEvent, calendarName: string):
     isoDate: ymd(ev.start),
     time: timeString(ev),
     timeString: timeString(ev), // compatibility with old templates
+    duration: durationString(ev),
     location: ev.g.location ?? "",
     calendar: calendarName,
     calendarName,
