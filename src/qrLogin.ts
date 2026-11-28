@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Setting } from "obsidian";
+import { App, Modal, Notice, Platform, Setting } from "obsidian";
 import qrcode from "qrcode-generator";
 import jsQR from "jsqr";
 import type MarkCalendarPlugin from "./main";
@@ -72,10 +72,19 @@ export class QrShowModal extends Modal {
   onOpen(): void {
     const { contentEl } = this;
     contentEl.addClass("mc-qr");
-    this.titleEl.setText("Вхід на телефоні через QR");
+    // On the computer the code goes to the phone; on the phone it goes to the computer.
+    const toComputer = !Platform.isDesktopApp;
+    this.titleEl.setText(toComputer ? "Вхід на комп'ютері з телефону" : "Вхід на телефоні через QR");
 
     let link: string;
     try { link = transferLink(this.plugin); } catch (e: any) { contentEl.setText(e.message); return; }
+
+    const steps = contentEl.createEl("ol", { cls: "mc-auth-steps" });
+    if (toComputer) {
+      steps.createEl("li", { text: "Натисніть «Скопіювати посилання» і надішліть його собі (Telegram «Збережене», нотатки, пошта)." });
+      steps.createEl("li", { text: "На комп'ютері натисніть на це посилання — відкриється Obsidian і запитає «Підключити?»." });
+      steps.createEl("li", { text: "Або: на комп'ютері Налаштування → Mark Calendar → «Вхід з телефону» → вставте посилання (чи виберіть скріншот цього QR)." });
+    }
 
     const qr = qrcode(0, "L");
     qr.addData(link, "Byte");
@@ -83,21 +92,34 @@ export class QrShowModal extends Modal {
     const box = contentEl.createDiv({ cls: "mc-qr-code" });
     box.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 4, scalable: true });
 
-    const steps = contentEl.createEl("ol", { cls: "mc-auth-steps" });
-    steps.createEl("li", { text: "На телефоні: Obsidian → Налаштування → Mark Calendar → «Сканувати QR з комп'ютера» → сфотографуйте цей код." });
-    steps.createEl("li", { text: "Або наведіть звичайну камеру телефону — якщо вона запропонує відкрити посилання в Obsidian, натисніть «Відкрити»." });
+    if (!toComputer) {
+      steps.createEl("li", { text: "На телефоні: Obsidian → Налаштування → Mark Calendar → «Сканувати QR з комп'ютера» → сфотографуйте цей код." });
+      steps.createEl("li", { text: "Або наведіть звичайну камеру телефону — якщо вона запропонує відкрити посилання в Obsidian, натисніть «Відкрити»." });
+    }
 
     contentEl.createDiv({
       cls: "setting-item-description",
-      text: "⚠️ Код дає доступ до вашого Google Календаря — не показуйте його іншим. Вікно закриється само через 3 хвилини.",
+      text: "⚠️ Код і посилання дають доступ до вашого Google Календаря — не показуйте й не пересилайте їх іншим. Вікно закриється само через 3 хвилини.",
     });
 
-    new Setting(contentEl)
-      .addButton((b) => b.setButtonText("Скопіювати посилання").onClick(async () => {
-        await navigator.clipboard.writeText(link);
-        new Notice("Посилання скопійовано — можна надіслати собі й вставити на телефоні");
-      }))
-      .addButton((b) => b.setButtonText("Закрити").onClick(() => this.close()));
+    const buttons = new Setting(contentEl)
+      .addButton((b) => {
+        b.setButtonText("Скопіювати посилання").onClick(async () => {
+          try {
+            await navigator.clipboard.writeText(link);
+            new Notice(toComputer
+              ? "Посилання скопійовано — надішліть собі й відкрийте на комп'ютері"
+              : "Посилання скопійовано — можна надіслати собі й вставити на телефоні");
+          } catch { new Notice("Не вдалося скопіювати — спробуйте «Поділитися»"); }
+        });
+        if (toComputer) b.setCta();
+      });
+    if (toComputer && typeof (navigator as any).share === "function") {
+      buttons.addButton((b) => b.setButtonText("Поділитися…").onClick(async () => {
+        try { await (navigator as any).share({ text: link }); } catch { /* cancelled */ }
+      }));
+    }
+    buttons.addButton((b) => b.setButtonText("Закрити").onClick(() => this.close()));
 
     this.timer = window.setTimeout(() => this.close(), 3 * 60_000);
   }
@@ -161,7 +183,7 @@ export function scanQrAndConnect(plugin: MarkCalendarPlugin, onDone: () => void)
     const notice = new Notice("Читаю QR…", 0);
     try {
       const text = await decodeQr(await loadImage(file));
-      if (!text) throw new Error("QR не знайдено. Сфотографуйте код ближче, рівно і без відблисків.");
+      if (!text) throw new Error("QR не знайдено. Сфотографуйте (або зробіть скріншот) код ближче, рівно і без відблисків.");
       const t = parseTransfer(text);
       if (!t) throw new Error("Це не QR від Mark Calendar.");
       await importTransfer(plugin, t);
@@ -174,6 +196,58 @@ export function scanQrAndConnect(plugin: MarkCalendarPlugin, onDone: () => void)
     }
   });
   input.click();
+}
+
+// ---------- Receive on the computer (paste the link or pick a QR screenshot) ----------
+
+export class LinkLoginModal extends Modal {
+  constructor(app: App, private plugin: MarkCalendarPlugin, private onDone: () => void) {
+    super(app);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.addClass("mc-auth");
+    this.titleEl.setText("Вхід з телефону");
+
+    const steps = contentEl.createEl("ol", { cls: "mc-auth-steps" });
+    steps.createEl("li", { text: "На телефоні: Obsidian → Налаштування → Mark Calendar → «Передати на комп'ютер»." });
+    steps.createEl("li", { text: "Натисніть «Скопіювати посилання» і надішліть його собі (наприклад, у Telegram «Збережене»)." });
+    steps.createEl("li", { text: "Вставте посилання нижче і натисніть «Підключити». Client ID і Secret заповняться самі." });
+
+    const area = contentEl.createEl("textarea", { cls: "mc-auth-input", attr: { rows: "4", placeholder: "obsidian://mark-calendar?connect=…" } });
+
+    const connect = async (b: { setDisabled(v: boolean): unknown; setButtonText(t: string): unknown }) => {
+      const t = parseTransfer(area.value);
+      if (!t) { new Notice("Це не посилання від Mark Calendar. Скопіюйте його на телефоні ще раз.", 8000); return; }
+      b.setDisabled(true); b.setButtonText("Підключаю…");
+      try {
+        await importTransfer(this.plugin, t);
+        new Notice(`Google Calendar підключено ✅${t.email ? ` (${t.email})` : ""}`);
+        this.close();
+        this.onDone();
+      } catch (e: any) {
+        new Notice(e.message ?? String(e), 10000);
+        b.setDisabled(false); b.setButtonText("Підключити");
+      }
+    };
+
+    new Setting(contentEl)
+      .addButton((b) => b.setButtonText("Вставити з буфера").onClick(async () => {
+        try { area.value = await navigator.clipboard.readText(); } catch { new Notice("Не вдалося прочитати буфер — вставте вручну (Ctrl+V)"); }
+      }))
+      .addButton((b) => b.setButtonText("Підключити").setCta().onClick(() => connect(b)));
+
+    contentEl.createDiv({ cls: "setting-item-description", text: "Або виберіть скріншот/фото QR-коду з телефону:" });
+    new Setting(contentEl).addButton((b) => b.setButtonText("Вибрати зображення з QR").onClick(() => {
+      this.close();
+      scanQrAndConnect(this.plugin, this.onDone);
+    }));
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
 }
 
 /** Confirmation when the obsidian:// link is opened from a camera app or a message. */

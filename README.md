@@ -50,7 +50,15 @@ The plugin talks to Google directly with your own OAuth client — no third-part
    - Можна й звичайною камерою телефону: якщо вона запропонує відкрити посилання `obsidian://…` — натисніть «Відкрити» і підтвердьте.
    - ⚠️ QR дає доступ до вашого календаря — не показуйте його стороннім.
 
-**Г. Obsidian на телефоні — без комп'ютера**
+**Г. Obsidian на комп'ютері — з телефону (якщо телефон уже підключений)**
+1. На телефоні: Налаштування → **Mark Calendar** → **Передати на комп'ютер** → **Скопіювати посилання** і надішліть його собі (Telegram «Збережене», нотатки, пошта).
+2. На комп'ютері просто натисніть на це посилання — відкриється Obsidian і запитає «Підключити?».
+   - Або: Налаштування → **Mark Calendar** → **Вхід з телефону** → вставте посилання → **Підключити**.
+   - Або там же: **Вибрати зображення з QR** — скріншот QR-коду з телефону.
+3. Готово — Client ID, Secret і вхід перенесуться автоматично.
+   - ⚠️ Посилання дає доступ до вашого календаря — не пересилайте його іншим.
+
+**Ґ. Obsidian на телефоні — без комп'ютера**
 1. Налаштування → **Mark Calendar** → вставте Client ID і Client Secret (без пробілів).
 2. **Підключити** → **1. Увійти в Google** → відкриється браузер.
 3. Виберіть акаунт. Якщо з'явиться «Google не перевірив цей застосунок» → **Додатково** → **Перейти до … (небезпечно)**. Поставте всі галочки доступу → **Продовжити**.
@@ -76,6 +84,7 @@ The plugin talks to Google directly with your own OAuth client — no third-part
 3. Paste Client ID and Secret into the plugin settings and click **Connect**.
    - Desktop: sign-in uses a local `127.0.0.1` redirect.
    - Phone: easiest — on a signed-in desktop click **QR для телефону**, then on the phone **Сканувати QR з комп'ютера**. Or: the browser ends on a "can't connect to 127.0.0.1" page — copy that page's full address and paste it back into the plugin.
+   - Desktop from a signed-in phone: on the phone tap **Передати на комп'ютер** → copy the link, then open it on the desktop (or paste it into **Вхід з телефону**).
 
 ## Building
 ```bash

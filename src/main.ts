@@ -8,7 +8,7 @@ import { WeatherService, searchPlaces } from "./weather";
 import { CalendarView, VIEW_TYPE } from "./view";
 import { EventEditModal, EventModalActions } from "./modal";
 import { MobileAuthModal } from "./authModal";
-import { QrConfirmModal, QrShowModal, parseTransfer, scanQrAndConnect } from "./qrLogin";
+import { LinkLoginModal, QrConfirmModal, QrShowModal, parseTransfer, scanQrAndConnect } from "./qrLogin";
 
 export default class MarkCalendarPlugin extends Plugin {
   settings!: Settings;
@@ -232,6 +232,7 @@ class MarkCalendarSettingTab extends PluginSettingTab {
       "2. <b>Google Auth Platform → Audience</b>: тип External, додайте свою пошту в <b>Test users</b>.<br>" +
       "3. <b>Clients → Create client</b>, тип <b>Desktop app</b> (не Web application!).<br>" +
       "4. Вставте Client ID і Client Secret нижче й натисніть «Підключити» — працює і на комп'ютері, і на телефоні.<br>" +
+      "Уже підключено на іншому пристрої? Пропустіть кроки 1–4 і перенесіть вхід: «QR для телефону» / «Передати на комп'ютер».<br>" +
       "Детальна інструкція — у README на GitHub.";
 
     new Setting(containerEl).setName("Client ID").addText((t) =>
@@ -270,14 +271,31 @@ class MarkCalendarSettingTab extends PluginSettingTab {
     }
 
     if (Platform.isDesktopApp) {
-      // Separate, always-visible row so it's easy to find on the laptop.
+      // Separate, always-visible rows so they're easy to find on the laptop.
+      if (!p.google.connected) {
+        new Setting(containerEl)
+          .setName("Вхід з телефону")
+          .setDesc("Якщо на телефоні календар уже підключений: там натисніть «Передати на комп'ютер», а тут вставте посилання — Client ID і Secret заповняться самі.")
+          .addButton((b) => b.setButtonText("Вхід з телефону").setCta()
+            .onClick(() => new LinkLoginModal(this.app, p, () => this.display()).open()));
+      }
       const qrRow = new Setting(containerEl)
         .setName("Вхід на телефоні через QR")
         .setDesc(p.google.connected
           ? "Покажіть код і відскануйте його на телефоні: Mark Calendar → «Сканувати QR з комп'ютера»."
-          : "Спочатку натисніть «Підключити» вище — після входу тут з'явиться QR для телефону.");
+          : "Спочатку підключіться (вище) — після входу тут з'явиться QR для телефону.");
       qrRow.addButton((b) => {
         b.setButtonText("QR для телефону").onClick(() => new QrShowModal(this.app, p).open());
+        if (p.google.connected) b.setCta(); else b.setDisabled(true);
+      });
+    } else {
+      const pcRow = new Setting(containerEl)
+        .setName("Вхід на комп'ютері")
+        .setDesc(p.google.connected
+          ? "Передайте вхід на комп'ютер: скопіюйте посилання й відкрийте його там (або вставте в «Вхід з телефону»)."
+          : "Спочатку підключіться на телефоні — тоді зможете передати вхід на комп'ютер.");
+      pcRow.addButton((b) => {
+        b.setButtonText("Передати на комп'ютер").onClick(() => new QrShowModal(this.app, p).open());
         if (p.google.connected) b.setCta(); else b.setDisabled(true);
       });
     }
