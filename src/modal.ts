@@ -1,5 +1,5 @@
 import { App, Modal, Notice, Platform, Setting, setIcon } from "obsidian";
-import { EVENT_COLOR_NAMES, EVENT_COLOR_ORDER, EVENT_COLORS, GEvent } from "./google";
+import { EVENT_COLOR_NAMES, EVENT_COLOR_ORDER, EVENT_COLORS, GEvent, textColorFor } from "./google";
 import type { CalendarInfo } from "./settings";
 import type { CalEvent } from "./store";
 import { ymd } from "./store";
@@ -9,11 +9,39 @@ export interface EventModalActions {
   calendars: CalendarInfo[];
   defaultCalendarId: string;
   save(calendarId: string, body: Partial<GEvent>, existing?: CalEvent): Promise<void>;
+  /** Changes only the colour ("" = colour of the calendar) and writes it to Google right away. */
+  setColor(ev: CalEvent, colorId: string): Promise<void>;
   remove(ev: CalEvent): Promise<void>;
   openNote(ev: CalEvent): Promise<void>;
 }
 
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+
+/** Options of Google's colour picker: "calendar colour" first, then the 11 event colours. */
+export function colorOptions(calColor: string): [string, string, string][] {
+  return [
+    ["", calColor, "Колір календаря"],
+    ...EVENT_COLOR_ORDER.map((id) => [id, EVENT_COLORS[id], EVENT_COLOR_NAMES[id]] as [string, string, string]),
+  ];
+}
+
+/** Round swatches like in Google Calendar, with the name of the chosen colour underneath. */
+export function renderPalette(el: HTMLElement, calColor: string, selected: string, onPick: (id: string) => void): void {
+  el.empty();
+  const options = colorOptions(calColor);
+  for (const [id, hex, name] of options) {
+    const b = el.createEl("button", { cls: "mc-color" + (id ? "" : " mc-color-default") });
+    b.style.background = hex;
+    b.style.color = textColorFor(hex);
+    b.setAttr("aria-label", name);
+    b.setAttr("title", name);
+    b.setAttr("type", "button");
+    if (id === selected) { b.addClass("is-selected"); setIcon(b, "check"); }
+    b.onclick = (e) => { e.preventDefault(); onPick(id); };
+  }
+  const chosen = options.find(([id]) => id === selected) ?? options[0];
+  el.createDiv({ cls: "mc-color-name", text: chosen[2] });
+}
 
 function addDays(s: string, n: number): string {
   const [y, m, d] = s.split("-").map(Number);
@@ -30,7 +58,8 @@ export class EventDetailsModal extends Modal {
     const { contentEl, ev } = this;
     contentEl.addClass("mc-details");
     const head = contentEl.createDiv({ cls: "mc-details-head" });
-    head.createSpan({ cls: "mc-dot" }).style.background = this.color;
+    const dot = head.createSpan({ cls: "mc-dot" });
+    dot.style.background = this.color;
     head.createEl("h3", { text: ev.g.summary ?? "Без назви" });
 
     const fmt = new Intl.DateTimeFormat("uk-UA", { weekday: "long", day: "numeric", month: "long" });
@@ -50,7 +79,34 @@ export class EventDetailsModal extends Modal {
       contentEl.createDiv({ cls: "mc-details-desc", text: ev.g.description.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "") });
     }
 
-    const readOnly = this.actions.calendars.find((c) => c.id === ev.calendarId)?.readOnly;
+    const cal = this.actions.calendars.find((c) => c.id === ev.calendarId);
+    const readOnly = cal?.readOnly;
+    if (!readOnly) {
+      const calColor = cal?.color ?? "#4ca8df";
+      const palette = contentEl.createDiv({ cls: "mc-colors mc-details-colors" });
+      let current = ev.g.colorId ?? "";
+      let busy = false;
+      const draw = () => renderPalette(palette, calColor, current, async (id) => {
+        if (busy || id === current) return;
+        const before = current;
+        busy = true;
+        current = id;
+        dot.style.background = (id && EVENT_COLORS[id]) || calColor;
+        draw();
+        try {
+          await this.actions.setColor(this.ev, id);
+          this.ev.g.colorId = id || undefined; // so «Редагувати» opens with the new colour
+        } catch (e: any) {
+          current = before;
+          dot.style.background = (before && EVENT_COLORS[before]) || calColor;
+          draw();
+          new Notice(`Колір не змінено: ${e.message ?? String(e)}`, 8000);
+        } finally {
+          busy = false;
+        }
+      });
+      draw();
+    }
     const s = new Setting(contentEl).setClass("mc-buttons");
     s.addButton((b) => b.setButtonText("📝 Нотатка").setCta().onClick(async () => { this.close(); await this.actions.openNote(ev); }));
     if (!readOnly) {
@@ -151,25 +207,9 @@ export class EventEditModal extends Modal {
 
   /** Google's 11 event colours plus "calendar colour", with the name of the chosen one. */
   private renderColors(): void {
-    const el = this.colorsEl;
-    if (!el) return;
-    el.empty();
+    if (!this.colorsEl) return;
     const calColor = this.actions.calendars.find((c) => c.id === this.calendarId)?.color ?? "#4ca8df";
-    const options: [string, string, string][] = [
-      ["", calColor, "Колір календаря"],
-      ...EVENT_COLOR_ORDER.map((id) => [id, EVENT_COLORS[id], EVENT_COLOR_NAMES[id]] as [string, string, string]),
-    ];
-    for (const [id, hex, name] of options) {
-      const b = el.createEl("button", { cls: "mc-color" + (id ? "" : " mc-color-default") });
-      b.style.background = hex;
-      b.setAttr("aria-label", name);
-      b.setAttr("title", name);
-      b.setAttr("type", "button");
-      if (id === this.colorId) { b.addClass("is-selected"); setIcon(b, "check"); }
-      b.onclick = (e) => { e.preventDefault(); this.colorId = id; this.renderColors(); };
-    }
-    const chosen = options.find(([id]) => id === this.colorId) ?? options[0];
-    el.createDiv({ cls: "mc-color-name", text: chosen[2] });
+    renderPalette(this.colorsEl, calColor, this.colorId, (id) => { this.colorId = id; this.renderColors(); });
   }
 
   private renderTimes(): void {

@@ -212,6 +212,20 @@ export default class MarkCalendarPlugin extends Plugin {
           }
         }
       },
+      setColor: async (ev, colorId) => {
+        if (!this.google.connected) throw new Error("Google не підключено — відкрийте налаштування Mark Calendar і натисніть «Підключити»");
+        if ((ev.g.colorId ?? "") === colorId) return;
+        const prev = ev.g;
+        // Show the new colour at once; roll back if Google refuses.
+        this.store.upsert(ev.calendarId, { ...prev, colorId: colorId || undefined });
+        try {
+          const updated = await this.google.patchEvent(ev.calendarId, prev.id, { colorId: colorId || null });
+          this.store.upsert(ev.calendarId, updated);
+        } catch (e) {
+          this.store.upsert(ev.calendarId, prev);
+          throw e;
+        }
+      },
       remove: async (ev) => {
         await this.google.deleteEvent(ev.calendarId, ev.g.id);
         this.store.removeEvent(ev.calendarId, ev.g.id);
