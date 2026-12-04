@@ -9,13 +9,14 @@ import { WeatherService, searchPlaces } from "./weather";
 import { CalendarView, VIEW_TYPE } from "./view";
 import { EventEditModal, EventModalActions } from "./modal";
 import { MobileAuthModal } from "./authModal";
-import { LinkLoginModal, QrConfirmModal, QrShowModal, parseTransfer, scanQrAndConnect } from "./qrLogin";
+import { LinkLoginModal, QrConfirmModal, QrShowModal, parseProtocolParams, scanQrAndConnect } from "./qrLogin";
 
 export default class MarkCalendarPlugin extends Plugin {
   settings!: Settings;
   google!: GoogleClient;
   store!: EventStore;
   notes!: LinkedNotes;
+  private settingTab?: MarkCalendarSettingTab;
   weather!: WeatherService;
   swipeGuard!: SidebarSwipeGuard;
 
@@ -63,13 +64,14 @@ export default class MarkCalendarPlugin extends Plugin {
     this.addCommand({ id: "zoom-out", name: "Масштаб часу: компактніше", callback: () => this.views().forEach((v) => v.zoomOut()) });
     this.addCommand({ id: "zoom-reset", name: "Масштаб часу: скинути", callback: () => this.views().forEach((v) => v.zoomReset()) });
 
-    this.addSettingTab(new MarkCalendarSettingTab(this.app, this));
+    this.settingTab = new MarkCalendarSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
 
-    // Sign-in transferred from another device: obsidian://mark-calendar?connect=…
+    // Sign-in transferred from another device: obsidian://mark-calendar?locked=… (with a password) or ?connect=…
     this.registerObsidianProtocolHandler("mark-calendar", (params) => {
-      const t = params.connect ? parseTransfer(`?connect=${params.connect}`) : null;
-      if (t) new QrConfirmModal(this.app, this, t).open();
-      else if (params.connect) new Notice("Посилання для входу пошкоджене — покажіть QR ще раз.");
+      const t = parseProtocolParams(params);
+      if (t) new QrConfirmModal(this.app, this, t, () => this.refreshSettingsTab()).open();
+      else if (params.connect || params.locked) new Notice("Посилання для входу пошкоджене — створіть нове на іншому пристрої.");
     });
 
     new Reminders(
@@ -104,6 +106,12 @@ export default class MarkCalendarPlugin extends Plugin {
 
   async loadSettings(): Promise<void> {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+  }
+
+  /** Re-renders the settings tab if it is open (after signing in from a link). */
+  refreshSettingsTab(): void {
+    const tab = this.settingTab;
+    if (tab?.containerEl.isConnected) tab.display();
   }
 
   async saveSettings(): Promise<void> {
@@ -280,7 +288,7 @@ class MarkCalendarSettingTab extends PluginSettingTab {
       "2. <b>Google Auth Platform → Audience</b>: тип External, додайте свою пошту в <b>Test users</b>.<br>" +
       "3. <b>Clients → Create client</b>, тип <b>Desktop app</b> (не Web application!).<br>" +
       "4. Вставте Client ID і Client Secret нижче й натисніть «Підключити» — працює і на комп'ютері, і на телефоні.<br>" +
-      "Уже підключено на іншому пристрої? Пропустіть кроки 1–4 і перенесіть вхід: «QR для телефону» / «Передати на комп'ютер».<br>" +
+      "Уже підключено на іншому пристрої? Пропустіть кроки 1–4 і перенесіть вхід посиланням або QR з паролем: «Вхід за посиланням або QR».<br>" +
       "Детальна інструкція — у README на GitHub.";
 
     new Setting(containerEl).setName("Client ID").addText((t) =>
@@ -300,9 +308,6 @@ class MarkCalendarSettingTab extends PluginSettingTab {
         await p.google.disconnect(); s.calendars = []; await save(); p.store.clear(); this.display();
       }));
     } else {
-      if (!Platform.isDesktopApp) {
-        acc.addButton((b) => b.setButtonText("Сканувати QR з комп'ютера").onClick(() => scanQrAndConnect(p, () => this.display())));
-      }
       acc.addButton((b) => b.setButtonText("Підключити").setCta().onClick(async () => {
         if (!Platform.isDesktopApp) {
           new MobileAuthModal(this.app, p, () => this.display()).open();
@@ -318,35 +323,29 @@ class MarkCalendarSettingTab extends PluginSettingTab {
       }));
     }
 
-    if (Platform.isDesktopApp) {
-      // Separate, always-visible rows so they're easy to find on the laptop.
-      if (!p.google.connected) {
-        new Setting(containerEl)
-          .setName("Вхід з телефону")
-          .setDesc("Якщо на телефоні календар уже підключений: там натисніть «Передати на комп'ютер», а тут вставте посилання — Client ID і Secret заповняться самі.")
-          .addButton((b) => b.setButtonText("Вхід з телефону").setCta()
-            .onClick(() => new LinkLoginModal(this.app, p, () => this.display()).open()));
+    // Moving the sign-in between devices: a link or a QR, protected with a password (like Drive Vault Sync).
+    if (!p.google.connected) {
+      const other = Platform.isDesktopApp ? "телефоні" : "комп'ютері";
+      const row = new Setting(containerEl)
+        .setName("Вхід за посиланням або QR")
+        .setDesc(`Якщо на ${other} календар уже підключений: створіть там посилання з паролем, а тут вставте його (або відскануйте QR) і введіть пароль. Client ID і Secret заповняться самі.`);
+      if (!Platform.isDesktopApp) {
+        row.addButton((b) => b.setButtonText("Сканувати QR").setCta().onClick(() => scanQrAndConnect(p, () => this.display())));
       }
-      const qrRow = new Setting(containerEl)
-        .setName("Вхід на телефоні через QR")
-        .setDesc(p.google.connected
-          ? "Покажіть код і відскануйте його на телефоні: Mark Calendar → «Сканувати QR з комп'ютера»."
-          : "Спочатку підключіться (вище) — після входу тут з'явиться QR для телефону.");
-      qrRow.addButton((b) => {
-        b.setButtonText("QR для телефону").onClick(() => new QrShowModal(this.app, p).open());
-        if (p.google.connected) b.setCta(); else b.setDisabled(true);
-      });
-    } else {
-      const pcRow = new Setting(containerEl)
-        .setName("Вхід на комп'ютері")
-        .setDesc(p.google.connected
-          ? "Передайте вхід на комп'ютер: скопіюйте посилання й відкрийте його там (або вставте в «Вхід з телефону»)."
-          : "Спочатку підключіться на телефоні — тоді зможете передати вхід на комп'ютер.");
-      pcRow.addButton((b) => {
-        b.setButtonText("Передати на комп'ютер").onClick(() => new QrShowModal(this.app, p).open());
-        if (p.google.connected) b.setCta(); else b.setDisabled(true);
+      row.addButton((b) => {
+        b.setButtonText("Вставити посилання").onClick(() => new LinkLoginModal(this.app, p, () => this.display()).open());
+        if (Platform.isDesktopApp) b.setCta();
       });
     }
+    const share = new Setting(containerEl)
+      .setName(Platform.isDesktopApp ? "QR / посилання для іншого пристрою" : "Передати на комп'ютер")
+      .setDesc(p.google.connected
+        ? "Створіть посилання з паролем і QR-код. На іншому пристрої відскануйте QR або вставте посилання й введіть пароль."
+        : "Спочатку підключіться — тоді зможете передати вхід на інший пристрій.");
+    share.addButton((b) => {
+      b.setButtonText(Platform.isDesktopApp ? "QR для телефону" : "Передати на комп'ютер").onClick(() => new QrShowModal(this.app, p).open());
+      if (p.google.connected) b.setCta(); else b.setDisabled(true);
+    });
 
     if (s.calendars.length) {
       new Setting(containerEl).setName("Календарі").setHeading();

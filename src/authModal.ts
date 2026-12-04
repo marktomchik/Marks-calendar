@@ -1,6 +1,6 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import type MarkCalendarPlugin from "./main";
-import { importTransfer, parseTransfer, scanQrAndConnect } from "./qrLogin";
+import { LinkLoginModal, QrConfirmModal, importTransfer, parseTransfer, scanQrAndConnect } from "./qrLogin";
 
 /** Phone sign-in: open Google in the browser, then paste back the address of the "page not available" tab. */
 export class MobileAuthModal extends Modal {
@@ -15,9 +15,12 @@ export class MobileAuthModal extends Modal {
     contentEl.addClass("mc-auth");
     this.titleEl.setText("Підключення Google на телефоні");
 
-    contentEl.createEl("p", { cls: "mc-auth-lead", text: "Найпростіше — якщо на комп'ютері календар уже підключений: там у налаштуваннях натисніть «QR для телефону» і відскануйте код." });
-    new Setting(contentEl).addButton((b) =>
-      b.setButtonText("Сканувати QR з комп'ютера").setCta().onClick(() => { this.close(); scanQrAndConnect(this.plugin, this.onDone); }));
+    contentEl.createEl("p", { cls: "mc-auth-lead", text: "Найпростіше — якщо на комп'ютері календар уже підключений: там у налаштуваннях натисніть «QR / посилання для іншого пристрою», придумайте пароль і відскануйте код (або вставте посилання)." });
+    new Setting(contentEl)
+      .addButton((b) =>
+        b.setButtonText("Сканувати QR").setCta().onClick(() => { this.close(); scanQrAndConnect(this.plugin, this.onDone); }))
+      .addButton((b) =>
+        b.setButtonText("Вставити посилання").onClick(() => { this.close(); new LinkLoginModal(this.app, this.plugin, this.onDone).open(); }));
     contentEl.createEl("p", { cls: "mc-auth-lead", text: "Або увійдіть прямо з телефону:" });
 
     const steps = contentEl.createEl("ol", { cls: "mc-auth-steps" });
@@ -44,7 +47,13 @@ export class MobileAuthModal extends Modal {
         try {
           const text = this.pasted || area.value;
           const transfer = parseTransfer(text);
-          if (transfer) await importTransfer(this.plugin, transfer);
+          if (transfer?.locked) {
+            // A password-protected link pasted here: ask for the password instead.
+            this.close();
+            new QrConfirmModal(this.app, this.plugin, transfer, this.onDone).open();
+            return;
+          }
+          if (transfer) await importTransfer(this.plugin, transfer.transfer);
           else {
             await this.plugin.google.finishManualAuth(text);
             await this.plugin.refreshCalendarList();
