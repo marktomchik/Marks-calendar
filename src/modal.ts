@@ -43,6 +43,51 @@ export function renderPalette(el: HTMLElement, calColor: string, selected: strin
   el.createDiv({ cls: "mc-color-name", text: chosen[2] });
 }
 
+/**
+ * Phone: one small chip "● Павич ▾" instead of 12 big circles. Tap it → a tight 6×2 grid of dots;
+ * picking a colour folds the grid back.
+ */
+export class CompactPalette {
+  private open = false;
+  private calColor = "#4ca8df";
+  private selected = "";
+
+  constructor(private el: HTMLElement, private label: string, private onPick: (id: string) => void) {
+    el.addClass("mc-cpal");
+  }
+
+  render(calColor: string, selected: string): void {
+    this.calColor = calColor;
+    this.selected = selected;
+    const el = this.el;
+    el.empty();
+    const options = colorOptions(calColor);
+    const chosen = options.find(([id]) => id === selected) ?? options[0];
+
+    el.createSpan({ cls: "mc-cpal-label", text: this.label });
+    const chip = el.createEl("button", { cls: "mc-cpal-chip" + (this.open ? " is-open" : "") });
+    chip.setAttr("type", "button");
+    chip.setAttr("aria-expanded", String(this.open));
+    const dot = chip.createSpan({ cls: "mc-cpal-dot" });
+    dot.style.background = chosen[1];
+    chip.createSpan({ cls: "mc-cpal-name", text: chosen[2] });
+    setIcon(chip.createSpan({ cls: "mc-cpal-chev" }), "chevron-down");
+    chip.onclick = (e) => { e.preventDefault(); this.open = !this.open; this.render(this.calColor, this.selected); };
+
+    if (!this.open) return;
+    const grid = el.createDiv({ cls: "mc-cpal-grid" });
+    for (const [id, hex, name] of options) {
+      const b = grid.createEl("button", { cls: "mc-color mc-cpal-swatch" + (id ? "" : " mc-color-default") });
+      b.style.background = hex;
+      b.style.color = textColorFor(hex);
+      b.setAttr("aria-label", name);
+      b.setAttr("type", "button");
+      if (id === selected) { b.addClass("is-selected"); setIcon(b, "check"); }
+      b.onclick = (e) => { e.preventDefault(); this.open = false; this.onPick(id); };
+    }
+  }
+}
+
 function addDays(s: string, n: number): string {
   const [y, m, d] = s.split("-").map(Number);
   return ymd(new Date(y, m - 1, d + n));
@@ -86,7 +131,14 @@ export class EventDetailsModal extends Modal {
       const palette = contentEl.createDiv({ cls: "mc-colors mc-details-colors" });
       let current = ev.g.colorId ?? "";
       let busy = false;
-      const draw = () => renderPalette(palette, calColor, current, async (id) => {
+      let compact: CompactPalette | null = null;
+      const paint = (onPick: (id: string) => void) => {
+        if (Platform.isMobile) {
+          compact ??= new CompactPalette(palette, "Колір", (id) => onPick(id));
+          compact.render(calColor, current);
+        } else renderPalette(palette, calColor, current, onPick);
+      };
+      const draw = () => paint(async (id) => {
         if (busy || id === current) return;
         const before = current;
         busy = true;
@@ -171,9 +223,14 @@ export class EventEditModal extends Modal {
     contentEl.addClass("mc-edit");
     this.titleEl.setText(this.init.existing ? "Редагувати подію" : "Нова подія");
 
+    const ex = this.init.existing;
+    if (Platform.isMobile) this.modalEl.addClass("mc-mobile-modal");
+    if (ex?.g.recurringEventId) contentEl.createDiv({ cls: "mc-edit-note", text: "🔁 Повторювана подія — зміни стосуються лише цього разу" });
+
     new Setting(contentEl).setName("Назва").addText((t) => {
       t.setValue(this.title).onChange((v) => (this.title = v));
-      window.setTimeout(() => t.inputEl.focus(), 50);
+      // On a phone the keyboard would cover the form when you only want to tweak an existing event.
+      if (!ex || !Platform.isMobile) window.setTimeout(() => t.inputEl.focus(), 50);
       t.inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") this.submit(); });
     });
 
@@ -185,9 +242,12 @@ export class EventEditModal extends Modal {
       });
     }
 
-    const colorRow = new Setting(contentEl).setName("Колір").setClass("mc-color-setting");
-    this.colorsEl = colorRow.controlEl.createDiv({ cls: "mc-colors" });
-    if (Platform.isMobile) this.modalEl.addClass("mc-mobile-modal");
+    if (Platform.isMobile) {
+      this.compact = new CompactPalette(contentEl.createDiv(), "Колір", (id) => { this.colorId = id; this.renderColors(); });
+    } else {
+      const colorRow = new Setting(contentEl).setName("Колір").setClass("mc-color-setting");
+      this.colorsEl = colorRow.controlEl.createDiv({ cls: "mc-colors" });
+    }
     this.renderColors();
 
     new Setting(contentEl).setName("Весь день").addToggle((t) => t.setValue(this.allDay).onChange((v) => { this.allDay = v; this.renderTimes(); }));
@@ -200,15 +260,28 @@ export class EventEditModal extends Modal {
       t.inputEl.rows = 3;
     });
 
-    new Setting(contentEl).addButton((b) => b.setButtonText("Зберегти").setCta().onClick(() => this.submit()));
+    const buttons = new Setting(contentEl).setClass("mc-buttons");
+    buttons.addButton((b) => b.setButtonText("Зберегти").setCta().onClick(() => this.submit()));
+    if (ex) {
+      // Tapping an event on the phone opens this form straight away, so note and delete live here too.
+      buttons.addButton((b) => b.setButtonText("📝 Нотатка").onClick(async () => { this.close(); await this.actions.openNote(ex); }));
+      buttons.addButton((b) => b.setButtonText("Видалити").setWarning().onClick(async () => {
+        b.setDisabled(true);
+        try { await this.actions.remove(ex); this.close(); } catch (e: any) { new Notice(e.message ?? String(e)); b.setDisabled(false); }
+      }));
+      if (ex.g.htmlLink) buttons.addExtraButton((b) => b.setIcon("external-link").setTooltip("Відкрити в Google").onClick(() => window.open(ex.g.htmlLink)));
+    }
   }
 
   private timesEl!: HTMLElement;
 
   /** Google's 11 event colours plus "calendar colour", with the name of the chosen one. */
+  private compact: CompactPalette | null = null;
+
   private renderColors(): void {
-    if (!this.colorsEl) return;
     const calColor = this.actions.calendars.find((c) => c.id === this.calendarId)?.color ?? "#4ca8df";
+    if (this.compact) { this.compact.render(calColor, this.colorId); return; }
+    if (!this.colorsEl) return;
     renderPalette(this.colorsEl, calColor, this.colorId, (id) => { this.colorId = id; this.renderColors(); });
   }
 

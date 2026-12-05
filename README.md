@@ -16,6 +16,7 @@ A fast Google Calendar view for Obsidian — much lighter than general-purpose c
 - **Event colours synced with Google** — pick one of Google's 11 event colours (or the calendar's colour) when creating or editing an event; it shows up the same in Google Calendar. Calendar colours follow Google too, unless you set your own.
 - **Fast loading** — events are cached per month, neighbouring months are prefetched, edits appear instantly, and the last known events and weather show right away after a restart (even offline), then refresh in the background.
 - **Mobile layout** — 3-day view and compact controls; swiping on the calendar or the weather panel no longer opens Obsidian's side menus.
+- **Phone gestures** — tap an event to edit it; press and hold to drag it to another time or day. The colour picker folds into one small chip that opens a compact grid.
 
 The interface language is Ukrainian.
 

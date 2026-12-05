@@ -17,6 +17,8 @@ import { TimeZoom, ZOOM_STEP } from "./zoom";
 import { SwipeNav } from "./swipe";
 
 export const VIEW_TYPE = "mark-calendar-view";
+/** A press at least this long counts as "hold" (FullCalendar starts a drag after 350 ms). */
+const HOLD_MS = 330;
 
 export class CalendarView extends ItemView {
   private calendar: Calendar | null = null;
@@ -29,6 +31,10 @@ export class CalendarView extends ItemView {
   private zoomSaveTimer = 0;
   private swipe: SwipeNav | null = null;
   private prefetchTimer = 0;
+  /** Phone gestures: how long the last finger press lasted and when the last drag ended. */
+  private pressStart = 0;
+  private pressMs = 0;
+  private dragEndedAt = 0;
 
   constructor(leaf: WorkspaceLeaf, private plugin: MarkCalendarPlugin) {
     super(leaf);
@@ -109,8 +115,12 @@ export class CalendarView extends ItemView {
         arg.jsEvent.preventDefault();
         const ev = this.byKey.get(arg.event.id);
         if (!ev) return;
+        // Phone: a press-and-hold is for moving the event, never for opening it.
+        if (mobile && (this.pressMs >= HOLD_MS || Date.now() - this.dragEndedAt < 500)) return;
         if (arg.jsEvent.ctrlKey || arg.jsEvent.metaKey) { this.plugin.openNote(ev); return; }
         const cal = this.plugin.calendarById(ev.calendarId);
+        // Phone: a tap opens the edit form right away (read-only calendars show the details).
+        if (mobile && !cal?.readOnly) { new EventEditModal(this.app, this.plugin.modalActions(), { existing: ev }).open(); return; }
         new EventDetailsModal(this.app, ev, cal?.name ?? "", this.colorOf(ev), this.plugin.modalActions()).open();
       },
       eventDidMount: (arg) => {
@@ -119,9 +129,15 @@ export class CalendarView extends ItemView {
           if (!ev) return;
           e.preventDefault();
           e.stopPropagation();
+          // On a phone a long press fires "contextmenu" too — there it only starts moving the event.
+          if (mobile) return;
           this.eventMenu(ev, e);
         });
       },
+      eventDragStart: () => { if (mobile) navigator.vibrate?.(15); },
+      eventDragStop: () => { this.dragEndedAt = Date.now(); },
+      eventResizeStart: () => { if (mobile) navigator.vibrate?.(15); },
+      eventResizeStop: () => { this.dragEndedAt = Date.now(); },
       select: (arg) => {
         this.calendar?.unselect();
         if (!this.plugin.google.connected) { new Notice("Google не підключено — подію не можна створити. Підключіть у налаштуваннях."); this.plugin.openSettings(); return; }
@@ -144,6 +160,13 @@ export class CalendarView extends ItemView {
     });
     this.calendar.render();
     this.addWeatherButton(calEl);
+
+    // Measure every finger press, so a hold on an event (= move) is not also taken as a tap (= edit).
+    if (mobile) {
+      this.registerDomEvent(calEl, "touchstart", (e) => { if (e.touches.length === 1) { this.pressStart = Date.now(); this.pressMs = 0; } }, { passive: true, capture: true });
+      this.registerDomEvent(calEl, "touchend", () => { if (this.pressStart) this.pressMs = Date.now() - this.pressStart; this.pressStart = 0; }, { passive: true, capture: true });
+      this.registerDomEvent(calEl, "touchcancel", () => { this.pressMs = HOLD_MS; this.pressStart = 0; }, { passive: true, capture: true });
+    }
 
     // Vertical zoom: Ctrl/Cmd + scroll, Shift + scroll or trackpad pinch.
     const zoomKey = mobile ? "timeZoomMobile" : "timeZoom";

@@ -270,7 +270,32 @@
 }
 .mc-color-default.is-selected::after { display: none; }
 .mc-color-name { flex-basis: 100%; font-size: var(--font-ui-small); color: var(--text-muted); margin-top: 2px; }
-.mc-mobile-modal .mc-color { width: 34px; height: 34px; }
+
+/* Phone: compact colour picker — one chip, tap → small 6×2 grid */
+.mc-cpal { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
+.mc-cpal-label { flex: 1 1 auto; font-size: var(--font-ui-medium); }
+.mc-cpal-chip {
+  all: unset; box-sizing: border-box; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 8px 0 6px; border-radius: 15px;
+  background: var(--background-modifier-hover); font-size: var(--font-ui-small);
+}
+.mc-cpal-dot { width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15); flex: none; }
+.mc-cpal-chev { display: inline-flex; color: var(--text-muted); transition: transform 0.15s ease; }
+.mc-cpal-chev svg { width: 14px; height: 14px; }
+.mc-cpal-chip.is-open .mc-cpal-chev { transform: rotate(180deg); }
+.mc-cpal-grid {
+  flex-basis: 100%;
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; justify-items: center;
+  padding: 6px 4px 2px;
+}
+.mc-cpal-grid .mc-color { width: 26px; height: 26px; }
+.mc-cpal-grid .mc-color svg { width: 14px; height: 14px; }
+.mc-cpal-grid .mc-color:hover { transform: none; }
+.mc-edit-note { font-size: var(--font-ui-small); color: var(--text-muted); margin-bottom: 6px; }
+
+/* Phone: holding an event moves it — no text selection or system callout on long press */
+.mc-mobile .fc-event { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 /* ===== Phone sign-in ===== */
 .mc-auth-steps { padding-left: 1.2em; margin: 0 0 8px; line-height: 1.45; }
