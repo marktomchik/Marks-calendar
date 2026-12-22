@@ -6,7 +6,7 @@ import { SidebarSwipeGuard } from "./swipeGuard";
 import { LinkedNotes } from "./notes";
 import { Reminders } from "./reminders";
 import { WeatherService, searchPlaces } from "./weather";
-import { categoryOf, hasLabels, labelName, pickOf, pickPatch, withPick } from "./labels";
+import { categoriesOf, categoryOf, hasLabels, pickOf, pickPatch, withPick } from "./labels";
 import { CalendarView, LABELS_HINT, VIEW_TYPE } from "./view";
 import { StatsView, STATS_VIEW_TYPE } from "./statsView";
 import { EventEditModal, EventModalActions } from "./modal";
@@ -433,7 +433,7 @@ class MarkCalendarSettingTab extends PluginSettingTab {
       for (const c of s.calendars) {
         const row = new Setting(containerEl)
           .setName(c.name)
-          .setDesc([c.readOnly ? "лише перегляд" : "", hasLabels(c) ? `Категорії: ${c.labels!.map(labelName).join(", ")}` : ""].filter(Boolean).join(" · "));
+          .setDesc([c.readOnly ? "лише перегляд" : "", categoriesOf(c).length ? `Категорії: ${categoriesOf(c).map((x) => x.name).join(", ")}` : ""].filter(Boolean).join(" · "));
         if (c.customColor && c.googleColor && c.googleColor !== c.color) {
           row.addExtraButton((b) => b.setIcon("rotate-ccw").setTooltip("Повернути колір з Google").onClick(async () => {
             c.color = c.googleColor!; c.customColor = false; await save(); p.store.rerender(); this.display();

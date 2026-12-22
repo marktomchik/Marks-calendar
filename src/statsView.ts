@@ -1,6 +1,6 @@
 import { ItemView, Platform, setIcon, WorkspaceLeaf } from "obsidian";
 import type MarkCalendarPlugin from "./main";
-import { categoryOf } from "./labels";
+import { categoriesOf, categoryOf, eventColor } from "./labels";
 import { localDate, ymd } from "./store";
 import { axisStep, Bucket, computeStats, daysIn, hoursText, Period, periodRange, Range, shiftRange, Stats } from "./stats";
 import { LABELS_HINT } from "./view";
@@ -169,13 +169,16 @@ export class StatsView extends ItemView {
     this.plugin.noticeEvents(events);
 
     const now = new Date();
-    const several = this.plugin.settings.calendars.filter((c) => c.enabled).length > 1;
+    const visible = this.plugin.settings.calendars.filter((c) => c.enabled);
+    const several = visible.length > 1;
+    const known = visible.flatMap(categoriesOf);
+    const color = (ev: Parameters<typeof categoryOf>[0]) => eventColor(ev.g, this.plugin.calendarById(ev.calendarId));
     const cat = (ev: Parameters<typeof categoryOf>[0]) => categoryOf(ev, this.plugin.calendarById(ev.calendarId), several);
     const until = this.plugin.settings.statsPlanned || now > range.end ? range.end : now;
     // A period still going on is compared with the same part of the previous one.
     const partial = until < range.end && until > range.start;
     const prevUntil = partial ? new Date(Math.min(prev.end.getTime(), prev.start.getTime() + until.getTime() - range.start.getTime())) : prev.end;
-    this.render(computeStats(events, range, until, cat), prevError ? null : computeStats(before, prev, prevUntil, cat), until, partial, error);
+    this.render(computeStats(events, range, until, cat, color, known), prevError ? null : computeStats(before, prev, prevUntil, cat, color), until, partial, error);
   }
 
   private message(text: string, onClick?: () => void): void {
@@ -307,16 +310,17 @@ export class StatsView extends ItemView {
   /** Categories from the biggest; a click shows the events inside. */
   private list(el: HTMLElement, st: Stats, prev: Stats | null): void {
     const box = el.createDiv({ cls: "mc-stats-list" });
-    const max = st.categories[0].ms;
+    const max = Math.max(...st.categories.map((c) => c.ms));
     const before = new Map(prev?.categories.map((c) => [c.key, c.ms]));
     for (const c of st.categories) {
-      const item = box.createDiv({ cls: "mc-stats-item" });
+      const item = box.createDiv({ cls: "mc-stats-item" + (c.ms ? "" : " is-empty") });
       const row = item.createEl("button", { cls: "mc-stats-row" });
       row.createSpan({ cls: "mc-cat-dot" }).style.background = c.color;
       row.createSpan({ cls: "mc-stats-name", text: c.name });
       row.createSpan({ cls: "mc-stats-time", text: hoursText(c.ms) });
       const share = (c.ms / st.total) * 100;
-      row.createSpan({ cls: "mc-stats-pct", text: share < 1 ? "<1%" : `${Math.round(share)}%` });
+      row.createSpan({ cls: "mc-stats-pct", text: !c.ms ? "" : share < 1 ? "<1%" : `${Math.round(share)}%` });
+      if (!c.ms) { row.disabled = true; continue; }
       const bar = row.createDiv({ cls: "mc-stats-bar" }).createDiv();
       bar.style.width = `${(c.ms / max) * 100}%`;
       bar.style.background = c.color;
@@ -330,7 +334,9 @@ export class StatsView extends ItemView {
         if (prev?.total) details.createDiv({ cls: "mc-stats-tile-n", text: `${this.delta(c.ms - (before.get(c.key) ?? 0))} ${PREVIOUS[this.period]}` });
         for (const t of c.titles.slice(0, 30)) {
           const r = details.createDiv({ cls: "mc-stats-sub" });
-          r.createSpan({ text: t.count > 1 ? `${t.title} × ${t.count}` : t.title });
+          // Events without a category may still have different colours.
+          if (!c.labelled) r.createSpan({ cls: "mc-cat-dot" }).style.background = t.color;
+          r.createSpan({ cls: "mc-stats-sub-n", text: t.count > 1 ? `${t.title} × ${t.count}` : t.title });
           r.createSpan({ text: hoursText(t.ms) });
         }
         if (c.titles.length > 30) details.createDiv({ cls: "mc-stats-tile-n", text: `і ще ${c.titles.length - 30}` });

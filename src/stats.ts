@@ -4,7 +4,7 @@ import type { CalEvent } from "./store";
 export type Period = "day" | "week" | "month" | "year" | "custom";
 export interface Range { start: Date; end: Date }
 
-export interface TitleStat { title: string; ms: number; count: number }
+export interface TitleStat { title: string; color: string; ms: number; count: number }
 export interface CategoryStat extends Category { ms: number; count: number; titles: TitleStat[] }
 export interface Bucket extends Range { ms: number; parts: Map<string, number> }
 export interface Stats { total: number; count: number; allDay: number; categories: CategoryStat[]; buckets: Bucket[] }
@@ -50,9 +50,10 @@ export function bucketsOf(r: Range): Range[] {
 
 /**
  * Adds up event time per category. Only the part of an event inside [start, until) counts.
+ * `known` categories are listed even with no time.
  * All-day events have no hours, so they are only counted. Overlapping events each count in full.
  */
-export function computeStats(events: CalEvent[], r: Range, until: Date, categoryOf: (ev: CalEvent) => Category): Stats {
+export function computeStats(events: CalEvent[], r: Range, until: Date, categoryOf: (ev: CalEvent) => Category, colorOf: (ev: CalEvent) => string, known: Category[] = []): Stats {
   const from = r.start.getTime();
   const to = Math.min(r.end.getTime(), until.getTime());
   const cats = new Map<string, CategoryStat>();
@@ -72,7 +73,7 @@ export function computeStats(events: CalEvent[], r: Range, until: Date, category
 
     const title = ev.g.summary?.trim() || "(без назви)";
     const byTitle = titles.get(c.key)!;
-    const t = byTitle.get(title.toLowerCase()) ?? { title, ms: 0, count: 0 };
+    const t = byTitle.get(title.toLowerCase()) ?? { title, color: colorOf(ev), ms: 0, count: 0 };
     t.ms += e - s; t.count++;
     byTitle.set(title.toLowerCase(), t);
 
@@ -83,7 +84,10 @@ export function computeStats(events: CalEvent[], r: Range, until: Date, category
       b.parts.set(c.key, (b.parts.get(c.key) ?? 0) + part);
     }
   }
-  const categories = [...cats.values()].sort((a, b) => b.ms - a.ms);
+  for (const c of known) if (!cats.has(c.key)) { cats.set(c.key, { ...c, ms: 0, count: 0, titles: [] }); titles.set(c.key, new Map()); }
+  // Categories from the biggest, then everything without a category, then the empty ones.
+  const group = (c: CategoryStat) => (!c.ms ? 2 : c.labelled ? 0 : 1);
+  const categories = [...cats.values()].sort((a, b) => group(a) - group(b) || b.ms - a.ms || a.name.localeCompare(b.name, "uk"));
   for (const c of categories) c.titles = [...titles.get(c.key)!.values()].sort((a, b) => b.ms - a.ms);
   return { total, count, allDay, categories, buckets };
 }

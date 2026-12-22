@@ -1,6 +1,6 @@
 import { App, Modal, Notice, Platform, Setting, setIcon } from "obsidian";
 import { GEvent, textColorFor } from "./google";
-import { categoryOf, eventColor, hasLabels, keepLabel, pickOf, pickOptions, pickPatch, withPick } from "./labels";
+import { categoryOf, eventColor, hasLabels, keepLabel, pickOf, isPlainColor, pickOptions, pickPatch, withPick } from "./labels";
 import type { CalendarInfo } from "./settings";
 import type { CalEvent } from "./store";
 import { ymd } from "./store";
@@ -19,14 +19,16 @@ export interface EventModalActions {
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 
 /** Categories as chips with their names: colours alone don't say which category it is. */
-function renderCategories(el: HTMLElement, options: [string, string, string][], selected: string, onPick: (id: string) => void): void {
+function renderCategories(el: HTMLElement, cal: CalendarInfo | undefined, options: [string, string, string][], selected: string, onPick: (id: string) => void): void {
   const box = el.createDiv({ cls: "mc-cats" });
   for (const [id, hex, name] of options) {
-    const b = box.createEl("button", { cls: "mc-cat" + (id === selected ? " is-selected" : "") });
+    const plain = isPlainColor(cal, id);
+    const b = box.createEl("button", { cls: "mc-cat" + (plain ? " is-plain" : "") + (id === selected ? " is-selected" : "") });
     b.setAttr("type", "button");
     b.setAttr("aria-pressed", String(id === selected));
     b.createSpan({ cls: "mc-cat-dot" }).style.background = hex;
-    b.createSpan({ cls: "mc-cat-name", text: name });
+    if (plain) { b.setAttr("aria-label", `Колір без категорії: ${name}`); }
+    else b.createSpan({ cls: "mc-cat-name", text: name });
     b.onclick = (e) => { e.preventDefault(); onPick(id); };
   }
 }
@@ -35,7 +37,7 @@ function renderCategories(el: HTMLElement, options: [string, string, string][], 
 export function renderPalette(el: HTMLElement, cal: CalendarInfo | undefined, selected: string, onPick: (id: string) => void): void {
   el.empty();
   const options = pickOptions(cal);
-  if (hasLabels(cal)) { renderCategories(el, options, selected, onPick); return; }
+  if (hasLabels(cal)) { renderCategories(el, cal, options, selected, onPick); return; }
   for (const [id, hex, name] of options) {
     const b = el.createEl("button", { cls: "mc-color" + (id ? "" : " mc-color-default") });
     b.style.background = hex;
@@ -83,7 +85,7 @@ export class CompactPalette {
 
     if (!this.open) return;
     if (hasLabels(cal)) {
-      renderCategories(el, options, selected, (id) => { this.open = false; this.onPick(id); });
+      renderCategories(el, cal, options, selected, (id) => { this.open = false; this.onPick(id); });
       return;
     }
     const grid = el.createDiv({ cls: "mc-cpal-grid" });
