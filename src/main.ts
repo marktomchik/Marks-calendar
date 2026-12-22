@@ -7,6 +7,7 @@ import { LinkedNotes } from "./notes";
 import { Reminders } from "./reminders";
 import { WeatherService, searchPlaces } from "./weather";
 import { categoriesOf, categoryOf, hasLabels, pickOf, pickPatch, withPick } from "./labels";
+import { slotOf, whenMs } from "./recurrence";
 import { CalendarView, LABELS_HINT, VIEW_TYPE } from "./view";
 import { StatsView, STATS_VIEW_TYPE } from "./statsView";
 import { EventEditModal, EventModalActions } from "./modal";
@@ -263,9 +264,22 @@ export default class MarkCalendarPlugin extends Plugin {
           throw e;
         }
       },
-      remove: async (ev) => {
-        await this.google.deleteEvent(ev.calendarId, ev.g.id);
-        this.store.removeEvent(ev.calendarId, ev.g.id);
+      remove: async (ev, scope = "this") => {
+        const series = ev.g.recurringEventId;
+        if (!series || scope === "this") {
+          await this.google.deleteEvent(ev.calendarId, ev.g.id);
+          this.store.removeEvent(ev.calendarId, ev.g.id);
+          return;
+        }
+        try {
+          if (scope === "all") await this.google.deleteEvent(ev.calendarId, series);
+          else await this.google.deleteFollowing(ev.calendarId, ev.g);
+        } catch (e) {
+          this.store.refresh(); // part of it may be gone already: show what Google really has
+          throw e;
+        }
+        const from = scope === "all" ? -Infinity : whenMs(slotOf(ev.g));
+        this.store.removeWhere(ev.calendarId, (g) => g.recurringEventId === series && whenMs(slotOf(g)) >= from);
       },
       openNote: (ev) => this.openNote(ev),
     };

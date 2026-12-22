@@ -1,4 +1,4 @@
-import { ItemView, Menu, Notice, Platform, setIcon, WorkspaceLeaf } from "obsidian";
+import { ItemView, Notice, Platform, setIcon, WorkspaceLeaf } from "obsidian";
 import { Calendar, EventInput, EventApi } from "@fullcalendar/core";
 import ukLocale from "@fullcalendar/core/locales/uk";
 import dayGridPlugin from "@fullcalendar/daygrid";
@@ -10,6 +10,7 @@ import { textColorFor } from "./google";
 import { eventColor, hasLabels, keepLabel, pickOf, pickOptions } from "./labels";
 import type { CalEvent } from "./store";
 import { ymd } from "./store";
+import { closeEventMenu, openEventMenu } from "./eventMenu";
 import { EventDetailsModal, EventEditModal } from "./modal";
 import { WeatherPanel } from "./weatherPanel";
 import { icon as wIcon, type Forecast } from "./weather";
@@ -140,7 +141,7 @@ export class CalendarView extends ItemView {
           e.stopPropagation();
           // On a phone a long press fires "contextmenu" too — there it only starts moving the event.
           if (mobile) return;
-          this.eventMenu(ev, e);
+          openEventMenu(this.app, this.plugin.modalActions(), ev, e);
         });
       },
       eventDragStart: () => { if (mobile) navigator.vibrate?.(15); },
@@ -253,6 +254,7 @@ export class CalendarView extends ItemView {
     this.swipe?.destroy();
     this.swipe = null;
     window.clearTimeout(this.prefetchTimer);
+    closeEventMenu();
     this.resizeObs?.disconnect();
     this.zoom?.destroy();
     this.zoom = null;
@@ -275,30 +277,6 @@ export class CalendarView extends ItemView {
   zoomReset(): void { this.zoom?.reset(); }
 
   // ---------- helpers ----------
-
-  /** Right-click menu on an event: Google's categories / colours (saved to Google at once), note, edit. */
-  private eventMenu(ev: CalEvent, e: MouseEvent): void {
-    const cal = this.plugin.calendarById(ev.calendarId);
-    const actions = this.plugin.modalActions();
-    const menu = new Menu();
-    menu.addItem((i) => i.setTitle("📝 Нотатка").setIcon("file-text").onClick(() => this.plugin.openNote(ev)));
-    if (!cal?.readOnly) {
-      menu.addItem((i) => i.setTitle("Редагувати").setIcon("pencil").onClick(() => new EventEditModal(this.app, actions, { existing: ev }).open()));
-      menu.addSeparator();
-      const current = pickOf(ev.g, cal);
-      for (const [id, hex, name] of pickOptions(cal)) {
-        menu.addItem((i) => {
-          i.setTitle(name).setIcon(id === current ? "check-circle-2" : "circle").onClick(async () => {
-            try { await actions.setColor(ev, id); }
-            catch (err: any) { new Notice(`${hasLabels(cal) ? "Категорію" : "Колір"} не змінено: ${err.message ?? String(err)}`, 8000); }
-          });
-          const iconEl: HTMLElement | undefined = (i as any).iconEl;
-          if (iconEl) { iconEl.addClass("mc-menu-swatch"); iconEl.style.setProperty("--mc-swatch", hex); }
-        });
-      }
-    }
-    menu.showAtMouseEvent(e);
-  }
 
   private colorOf(ev: CalEvent): string {
     return eventColor(ev.g, this.plugin.calendarById(ev.calendarId));

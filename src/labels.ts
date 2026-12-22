@@ -74,12 +74,28 @@ export function pickOf(g: GEvent, cal: CalendarInfo | undefined): string {
   return (hasLabels(cal) ? g.eventLabelId : g.colorId) ?? "";
 }
 
+/** Google's 24 standard colours in the order of its picker. */
+const PALETTE = ("ad1457 d81b60 d50000 e67c73 f4511e ef6c00 f09300 f6bf26 e4c441 c0ca33 7cb342 33b679 "
+  + "0b8043 009688 039be5 4285f4 7986cb 3f51b5 b39ddb 9e69af 8e24aa 795548 616161 a79b8e").split(" ");
+
+/** Google lists the user's own colours first (by hue, greys last), then the standard ones. */
+function colorRank(hex: string): number {
+  const h = hex.replace("#", "").toLowerCase();
+  const std = PALETTE.indexOf(h);
+  if (std >= 0) return 1000 + std;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  if (!(d > 12)) return 999;
+  const hue = max === r ? (g - b) / d : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (hue * 60 + 360) % 360;
+}
+
 /** [pick, colour, name] for the picker; the calendar's own colour comes first. */
 export function pickOptions(cal: CalendarInfo | undefined): [string, string, string][] {
   const calColor = cal?.color ?? DEFAULT_COLOR;
   if (hasLabels(cal)) {
     // Named categories first, then plain colours, as in Google's own menu.
-    const labels = [...cal!.labels!].sort((a, b) => Number(isNamed(b)) - Number(isNamed(a)) || (isNamed(a) ? labelName(a).localeCompare(labelName(b), "uk") : 0));
+    const labels = [...cal!.labels!].sort((a, b) => Number(isNamed(b)) - Number(isNamed(a)) || colorRank(a.color) - colorRank(b.color));
     return [["", calColor, "Без категорії"], ...labels.map((l) => [l.id, l.color, labelName(l)] as [string, string, string])];
   }
   return [

@@ -1,4 +1,5 @@
 import { Platform, requestUrl, RequestUrlResponse } from "obsidian";
+import { endBefore, slotOf, whenMs } from "./recurrence";
 import type { CalendarInfo, EventLabel, GoogleTokens } from "./settings";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -26,6 +27,9 @@ export interface GEvent {
   updated?: string;
   etag?: string;
   recurringEventId?: string;
+  /** RRULE / RDATE / EXDATE lines; only on the series itself, not on its occurrences. */
+  recurrence?: string[];
+  organizer?: { self?: boolean };
   iCalUID?: string;
   start: { date?: string; dateTime?: string; timeZone?: string };
   end: { date?: string; dateTime?: string; timeZone?: string };
@@ -338,7 +342,32 @@ export class GoogleClient {
   }
 
   async deleteEvent(calendarId: string, eventId: string): Promise<void> {
-    await this.call("DELETE", `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`);
+    await this.call("DELETE", `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`).catch((e) => {
+      if (!(e instanceof GoogleError && e.status === 410)) throw e; // 410 = already deleted
+    });
+  }
+
+  /** Deletes an occurrence and everything after it: Google has no such call, so the series is made to end earlier. */
+  async deleteFollowing(calendarId: string, occurrence: GEvent): Promise<void> {
+    const seriesId = occurrence.recurringEventId!;
+    const slot = slotOf(occurrence);
+    const base = `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(seriesId)}`;
+    const master: GEvent = (await this.call("GET", base)).json;
+    if (whenMs(slot) <= whenMs(master.start)) return this.deleteEvent(calendarId, seriesId);
+    if (master.organizer && !master.organizer.self) {
+      throw new Error("Цю серію створив хтось інший, тому скоротити її не можна. Виберіть «Цю подію» або «Усі події».");
+    }
+    await this.call("PATCH", base, { recurrence: endBefore(master, slot) });
+    // Occurrences that were edited separately may outlive the shortened series.
+    let pageToken = "";
+    do {
+      const q = form({ maxResults: "2500", fields: "nextPageToken,items(id,status,originalStartTime)", ...(pageToken ? { pageToken } : {}) });
+      const res = await this.call("GET", `${base}/instances?${q}`);
+      for (const e of (res.json.items ?? []) as GEvent[]) {
+        if (e.status !== "cancelled" && whenMs(e.originalStartTime) >= whenMs(slot)) await this.deleteEvent(calendarId, e.id);
+      }
+      pageToken = res.json.nextPageToken ?? "";
+    } while (pageToken);
   }
 }
 

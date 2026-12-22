@@ -184,10 +184,14 @@ export class EventStore {
   }
 
   removeEvent(calendarId: string, eventId: string): void {
-    const key = `${calendarId}::${eventId}`;
+    this.removeWhere(calendarId, (g) => g.id === eventId);
+  }
+
+  /** Drops every cached event of a calendar that matches (e.g. a whole series). */
+  removeWhere(calendarId: string, gone: (g: GEvent) => boolean): void {
     for (const [k, ch] of this.chunks) {
       if (!k.startsWith(calendarId + "|")) continue;
-      ch.events = ch.events.filter((e) => e.key !== key);
+      ch.events = ch.events.filter((e) => !gone(e.g));
       ch.sig = signature(ch.events);
     }
     this.scheduleSave();

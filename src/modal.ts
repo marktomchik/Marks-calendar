@@ -1,6 +1,7 @@
 import { App, Modal, Notice, Platform, Setting, setIcon } from "obsidian";
 import { GEvent, textColorFor } from "./google";
 import { categoryOf, eventColor, hasLabels, keepLabel, pickOf, isPlainColor, pickOptions, pickPatch, withPick } from "./labels";
+import type { DeleteScope } from "./recurrence";
 import type { CalendarInfo } from "./settings";
 import type { CalEvent } from "./store";
 import { ymd } from "./store";
@@ -12,32 +13,60 @@ export interface EventModalActions {
   save(calendarId: string, body: Partial<GEvent>, existing?: CalEvent): Promise<void>;
   /** Changes only the category / colour ("" = none, colour of the calendar) and writes it to Google right away. */
   setColor(ev: CalEvent, pick: string): Promise<void>;
-  remove(ev: CalEvent): Promise<void>;
+  /** `scope` matters only for repeating events. */
+  remove(ev: CalEvent, scope?: DeleteScope): Promise<void>;
   openNote(ev: CalEvent): Promise<void>;
 }
 
 const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 
-/** Categories as chips with their names: colours alone don't say which category it is. */
-function renderCategories(el: HTMLElement, cal: CalendarInfo | undefined, options: [string, string, string][], selected: string, onPick: (id: string) => void): void {
+/** Categories as in Google Calendar: named chips, then plain colours as dots, then "none". */
+export function renderCategories(el: HTMLElement, cal: CalendarInfo | undefined, selected: string, onPick: (id: string) => void): void {
+  const [none, ...rest] = pickOptions(cal);
+  const named = hasLabels(cal) ? rest.filter(([id]) => !isPlainColor(cal, id)) : [];
+  const plain = rest.filter((o) => !named.includes(o));
   const box = el.createDiv({ cls: "mc-cats" });
-  for (const [id, hex, name] of options) {
-    const plain = isPlainColor(cal, id);
-    const b = box.createEl("button", { cls: "mc-cat" + (plain ? " is-plain" : "") + (id === selected ? " is-selected" : "") });
+  const button = (parent: HTMLElement, cls: string, id: string) => {
+    const b = parent.createEl("button", { cls: cls + (id === selected ? " is-selected" : "") });
     b.setAttr("type", "button");
     b.setAttr("aria-pressed", String(id === selected));
-    b.createSpan({ cls: "mc-cat-dot" }).style.background = hex;
-    if (plain) { b.setAttr("aria-label", `Колір без категорії: ${name}`); }
-    else b.createSpan({ cls: "mc-cat-name", text: name });
     b.onclick = (e) => { e.preventDefault(); onPick(id); };
+    return b;
+  };
+  const paint = (b: HTMLElement, hex: string) => {
+    b.style.setProperty("--mc-cat", hex);
+    b.style.setProperty("--mc-cat-text", textColorFor(hex));
+  };
+  if (named.length) {
+    const row = box.createDiv({ cls: "mc-cat-chips" });
+    for (const [id, hex, name] of named) {
+      const b = button(row, "mc-cat", id);
+      paint(b, hex);
+      const dot = b.createSpan({ cls: "mc-cat-dot" });
+      if (id === selected) setIcon(dot, "check");
+      b.createSpan({ cls: "mc-cat-name", text: name });
+    }
   }
+  if (plain.length) {
+    const row = box.createDiv({ cls: "mc-cat-dots" });
+    for (const [id, hex, name] of plain) {
+      const b = button(row, "mc-cat-plain", id);
+      paint(b, hex);
+      b.setAttr("aria-label", hasLabels(cal) ? `Колір без категорії: ${name}` : name);
+      if (id === selected) setIcon(b, "check");
+    }
+  }
+  const b = button(box, "mc-cat-none", none[0]);
+  paint(b, none[1]);
+  b.createSpan({ cls: "mc-cat-ring" });
+  b.createSpan({ text: none[2] });
 }
 
 /** Round swatches like in Google Calendar, with the name of the chosen colour underneath. */
 export function renderPalette(el: HTMLElement, cal: CalendarInfo | undefined, selected: string, onPick: (id: string) => void): void {
   el.empty();
   const options = pickOptions(cal);
-  if (hasLabels(cal)) { renderCategories(el, cal, options, selected, onPick); return; }
+  if (hasLabels(cal)) { renderCategories(el, cal, selected, onPick); return; }
   for (const [id, hex, name] of options) {
     const b = el.createEl("button", { cls: "mc-color" + (id ? "" : " mc-color-default") });
     b.style.background = hex;
@@ -85,7 +114,7 @@ export class CompactPalette {
 
     if (!this.open) return;
     if (hasLabels(cal)) {
-      renderCategories(el, cal, options, selected, (id) => { this.open = false; this.onPick(id); });
+      renderCategories(el, cal, selected, (id) => { this.open = false; this.onPick(id); });
       return;
     }
     const grid = el.createDiv({ cls: "mc-cpal-grid" });
@@ -104,6 +133,55 @@ export class CompactPalette {
 function addDays(s: string, n: number): string {
   const [y, m, d] = s.split("-").map(Number);
   return ymd(new Date(y, m - 1, d + n));
+}
+
+/** Deletes an event; a repeating one asks first which occurrences to delete. */
+export async function removeEvent(app: App, actions: EventModalActions, ev: CalEvent, done: () => void): Promise<void> {
+  if (ev.g.recurringEventId) { new RecurringDeleteModal(app, actions, ev, done).open(); return; }
+  try { await actions.remove(ev); done(); } catch (e: any) { new Notice(`Подію не видалено: ${e.message ?? String(e)}`, 8000); }
+}
+
+/** "Delete recurring event" like in Google Calendar. */
+export class RecurringDeleteModal extends Modal {
+  private which: DeleteScope = "this";
+
+  constructor(app: App, private actions: EventModalActions, private ev: CalEvent, private done: () => void) {
+    super(app);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    this.modalEl.addClass("mc-delete-modal");
+    this.titleEl.setText("Видалити повторювану подію");
+    const list = contentEl.createDiv({ cls: "mc-scopes" });
+    list.setAttr("role", "radiogroup");
+    const options: [DeleteScope, string][] = [["this", "Цю подію"], ["following", "Цю та наступні події"], ["all", "Усі події"]];
+    const inputs = options.map(([scope, name]) => {
+      const row = list.createEl("label", { cls: "mc-scope" });
+      const input = row.createEl("input", { type: "radio" });
+      input.name = "mc-delete-scope";
+      input.checked = scope === this.which;
+      input.onchange = () => { this.which = scope; };
+      row.createSpan({ text: name });
+      return input;
+    });
+    const s = new Setting(contentEl).setClass("mc-buttons");
+    s.addButton((b) => b.setButtonText("Скасувати").onClick(() => this.close()));
+    s.addButton((b) => b.setButtonText("Видалити").setWarning().onClick(async () => {
+      const lock = (on: boolean) => { b.setDisabled(on); inputs.forEach((i) => { i.disabled = on; }); };
+      lock(true);
+      try {
+        await this.actions.remove(this.ev, this.which);
+        this.close();
+        this.done();
+      } catch (e: any) {
+        new Notice(`Не видалено: ${e.message ?? String(e)}`, 8000);
+        lock(false);
+      }
+    }));
+  }
+
+  onClose(): void { this.contentEl.empty(); }
 }
 
 /** Details view for an existing event, with buttons for note / edit / delete. */
@@ -131,7 +209,7 @@ export class EventDetailsModal extends Modal {
     // Editable calendars show the category in the picker below.
     if (cal?.readOnly && category.labelled) rows.push(["🏷", category.name]);
     if (ev.g.location) rows.push(["📍", ev.g.location]);
-    if (ev.g.recurringEventId) rows.push(["🔁", "Повторювана подія (зміни стосуються лише цього разу)"]);
+    if (ev.g.recurringEventId) rows.push(["🔁", "Повторювана подія (редагування стосується лише цього разу)"]);
     for (const [i, t] of rows) {
       const r = contentEl.createDiv({ cls: "mc-details-row" });
       r.createSpan({ text: i });
@@ -183,7 +261,8 @@ export class EventDetailsModal extends Modal {
       }));
       s.addButton((b) => b.setButtonText("Видалити").setWarning().onClick(async () => {
         b.setDisabled(true);
-        try { await this.actions.remove(ev); this.close(); } catch (e: any) { new Notice(e.message); b.setDisabled(false); }
+        await removeEvent(this.app, this.actions, ev, () => this.close());
+        b.setDisabled(false);
       }));
     }
     if (ev.g.htmlLink) s.addExtraButton((b) => b.setIcon("external-link").setTooltip("Відкрити в Google").onClick(() => window.open(ev.g.htmlLink)));
@@ -244,7 +323,7 @@ export class EventEditModal extends Modal {
 
     const ex = this.init.existing;
     if (Platform.isMobile) this.modalEl.addClass("mc-mobile-modal");
-    if (ex?.g.recurringEventId) contentEl.createDiv({ cls: "mc-edit-note", text: "🔁 Повторювана подія — зміни стосуються лише цього разу" });
+    if (ex?.g.recurringEventId) contentEl.createDiv({ cls: "mc-edit-note", text: "🔁 Повторювана подія — редагування стосується лише цього разу" });
 
     new Setting(contentEl).setName("Назва").addText((t) => {
       t.setValue(this.title).onChange((v) => (this.title = v));
@@ -286,7 +365,8 @@ export class EventEditModal extends Modal {
       buttons.addButton((b) => b.setButtonText("📝 Нотатка").onClick(async () => { this.close(); await this.actions.openNote(ex); }));
       buttons.addButton((b) => b.setButtonText("Видалити").setWarning().onClick(async () => {
         b.setDisabled(true);
-        try { await this.actions.remove(ex); this.close(); } catch (e: any) { new Notice(e.message ?? String(e)); b.setDisabled(false); }
+        await removeEvent(this.app, this.actions, ex, () => this.close());
+        b.setDisabled(false);
       }));
       if (ex.g.htmlLink) buttons.addExtraButton((b) => b.setIcon("external-link").setTooltip("Відкрити в Google").onClick(() => window.open(ex.g.htmlLink)));
     }
