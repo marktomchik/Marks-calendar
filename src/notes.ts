@@ -108,19 +108,19 @@ export class LinkedNotes {
     return null;
   }
 
-  async openOrCreate(ev: CalEvent, calendarName: string): Promise<TFile> {
+  async openOrCreate(ev: CalEvent, calendarName: string, category = ""): Promise<TFile> {
     const existing = await this.find(ev);
     if (existing) return existing;
     const key = `${ev.calendarId}::${ev.g.id}`;
     let p = this.creating.get(key);
     if (!p) {
-      p = this.create(ev, calendarName).finally(() => this.creating.delete(key));
+      p = this.create(ev, calendarName, category).finally(() => this.creating.delete(key));
       this.creating.set(key, p);
     }
     return p;
   }
 
-  private async create(ev: CalEvent, calendarName: string): Promise<TFile> {
+  private async create(ev: CalEvent, calendarName: string, category: string): Promise<TFile> {
     const dir = normalizePath(this.folder() || "/");
     if (dir !== "/" && !(this.app.vault.getAbstractFileByPath(dir) instanceof TFolder)) {
       await this.app.vault.createFolder(dir);
@@ -132,7 +132,7 @@ export class LinkedNotes {
     for (let i = 2; this.app.vault.getAbstractFileByPath(path); i++) path = normalizePath(`${dir}/${name} (${i}).md`);
 
     const fm = `---\n${FM_EVENT}: "${ev.g.id}"\n${FM_CAL}: "${ev.calendarId}"\n---\n`;
-    const file = await this.app.vault.create(path, fm + renderTemplate(this.template(), ev, calendarName));
+    const file = await this.app.vault.create(path, fm + renderTemplate(this.template(), ev, calendarName, category));
     this.index.set(key(ev), file.path);
     return file;
   }
@@ -174,7 +174,7 @@ export function durationString(ev: CalEvent): string {
   return parts.join(" ");
 }
 
-export function renderTemplate(tpl: string, ev: CalEvent, calendarName: string): string {
+export function renderTemplate(tpl: string, ev: CalEvent, calendarName: string, category = ""): string {
   const vars: Record<string, string> = {
     title: ev.g.summary ?? "",
     date: dateFmt.format(ev.start),
@@ -185,6 +185,7 @@ export function renderTemplate(tpl: string, ev: CalEvent, calendarName: string):
     location: ev.g.location ?? "",
     calendar: calendarName,
     calendarName,
+    category,
     description: (ev.g.description ?? "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, ""),
     link: ev.g.htmlLink ?? "",
   };

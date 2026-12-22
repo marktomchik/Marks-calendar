@@ -1,5 +1,5 @@
 import { Platform, requestUrl, RequestUrlResponse } from "obsidian";
-import type { CalendarInfo, GoogleTokens } from "./settings";
+import type { CalendarInfo, EventLabel, GoogleTokens } from "./settings";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -7,6 +7,8 @@ const API = "https://www.googleapis.com/calendar/v3";
 const SCOPES = [
   "https://www.googleapis.com/auth/calendar.events",
   "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  // Names and colours of the categories ("event labels") live in the calendar itself.
+  "https://www.googleapis.com/auth/calendar.calendars.readonly",
   "email",
 ].join(" ");
 
@@ -18,6 +20,8 @@ export interface GEvent {
   description?: string;
   location?: string;
   colorId?: string | null;
+  /** Category of the event; supersedes colorId. Custom categories come without any colorId. */
+  eventLabelId?: string;
   htmlLink?: string;
   updated?: string;
   etag?: string;
@@ -58,12 +62,14 @@ const MANUAL_REDIRECT = "http://127.0.0.1:53682";
 const PENDING_KEY = "mark-calendar-oauth-pending";
 interface PendingAuth { verifier: string; state: string; redirectUri: string; at: number }
 
-const EVENT_FIELDS = "nextPageToken,items(id,status,summary,description,location,colorId,htmlLink,recurringEventId,iCalUID,"
+const EVENT_FIELDS = "nextPageToken,items(id,status,summary,description,location,colorId,eventLabelId,htmlLink,recurringEventId,iCalUID,"
   + "start,end,originalStartTime,reminders,updated,etag)";
 
 export class GoogleClient {
   private refreshing: Promise<string> | null = null;
   private pending: PendingAuth | null = null;
+  /** True when the sign-in is older than categories and has no permission to read them. */
+  labelsDenied = false;
 
   constructor(private host: GoogleHost) {}
 
@@ -288,6 +294,21 @@ export class GoogleClient {
     }));
   }
 
+  /** Categories of a calendar, or null if they can't be read. */
+  async getLabels(calendarId: string): Promise<EventLabel[] | null> {
+    try {
+      const res = await this.call("GET", `/calendars/${encodeURIComponent(calendarId)}?fields=labelProperties`);
+      this.labelsDenied = false;
+      return (res.json?.labelProperties?.eventLabels ?? [])
+        .filter((l: any) => l.id && l.backgroundColor)
+        .map((l: any) => ({ id: l.id, name: l.name ?? "", color: l.backgroundColor }));
+    } catch (e) {
+      if (e instanceof GoogleError && e.status === 403 && /insufficient/i.test(e.message)) this.labelsDenied = true;
+      else if (!(e instanceof GoogleError) || (e.status !== 403 && e.status !== 404)) throw e;
+      return null;
+    }
+  }
+
   async listEvents(calendarId: string, timeMin: Date, timeMax: Date): Promise<GEvent[]> {
     const out: GEvent[] = [];
     let pageToken = "";
@@ -309,16 +330,21 @@ export class GoogleClient {
   }
 
   async insertEvent(calendarId: string, ev: Partial<GEvent>): Promise<GEvent> {
-    return (await this.call("POST", `/calendars/${encodeURIComponent(calendarId)}/events`, ev)).json;
+    return (await this.call("POST", `/calendars/${encodeURIComponent(calendarId)}/events${labelVersion(ev)}`, ev)).json;
   }
 
   async patchEvent(calendarId: string, eventId: string, patch: Partial<GEvent>): Promise<GEvent> {
-    return (await this.call("PATCH", `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`, patch)).json;
+    return (await this.call("PATCH", `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}${labelVersion(patch)}`, patch)).json;
   }
 
   async deleteEvent(calendarId: string, eventId: string): Promise<void> {
     await this.call("DELETE", `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`);
   }
+}
+
+/** Google only looks at eventLabelId when the client says it knows about categories (colorId is then ignored). */
+function labelVersion(body: Partial<GEvent>): string {
+  return "eventLabelId" in body ? "?eventLabelVersion=1" : "";
 }
 
 /** Google's fixed event colour palette (colorId 1–11), as shown in Google Calendar. */

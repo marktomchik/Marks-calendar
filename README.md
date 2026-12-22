@@ -13,7 +13,8 @@ A fast Google Calendar view for Obsidian — much lighter than general-purpose c
 - **Reminders** — in-app pop-up plus a system notification. The event's own Google reminders take priority.
 - **iPhone-style weather** — current conditions, a 10-day forecast and an hourly temperature graph you can scrub with a finger or mouse ("feels like", rain, wind, humidity, UV). Weather icons in day headers. Data from [Open-Meteo](https://open-meteo.com), no API key needed.
 - **Swipe between days** — swipe left / right on a phone (or scroll horizontally on a trackpad) to move through the calendar. In the 3-day and day views the columns follow your finger and snap to whole days, the hour axis stays in place; week, month and list move by a page.
-- **Event colours synced with Google** — pick one of Google's 11 event colours (or the calendar's colour) when creating or editing an event; it shows up the same in Google Calendar. Calendar colours follow Google too, unless you set your own.
+- **Categories and colours from Google** — events show the same category (Google Calendar "event labels") and colour as in Google, including custom ones. Pick a category when creating or editing an event and it is saved to Google. Calendars without categories keep Google's 11 event colours. Calendar colours follow Google too, unless you set your own.
+- **Time statistics** — a separate tab shows how many hours went to each category per day, week, month, year or any period, with a chart, a comparison with the previous period and the events inside each category.
 - **Fast loading** — events are cached per month, neighbouring months are prefetched, edits appear instantly, and the last known events and weather show right away after a restart (even offline), then refresh in the background.
 - **Mobile layout** — 3-day view and compact controls; swiping on the calendar or the weather panel no longer opens Obsidian's side menus.
 - **Phone gestures** — tap an event to edit it; press and hold to drag it to another time or day. The colour picker folds into one small chip that opens a compact grid.
@@ -78,6 +79,7 @@ The plugin talks to Google directly with your own OAuth client — no third-part
 | `invalid_client` | Помилка в Client ID / Secret — скопіюйте ще раз, без пробілів |
 | `invalid_grant` | Код уже використано або застарів — пройдіть вхід ще раз і вставте нову адресу |
 | «Сесія Google закінчилась» через тиждень | Застосунок у режимі *Testing* — натисніть **Publish app** (крок А4) і підключіться знову |
+| «Щоб показати категорії… потрібен ще один дозвіл» | Вхід зроблено у версії до 1.5.0 — натисніть **Підключити знову** і поставте всі галочки |
 | Google API 403 | Не увімкнено **Google Calendar API** (крок А2) |
 
 ### English (short)

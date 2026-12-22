@@ -17,6 +17,8 @@ interface Chunk { at: number; used: number; events: CalEvent[]; sig: string }
 const TTL = 4 * 60_000;
 /** localStorage budget for the offline cache (characters). */
 const SAVE_BUDGET = 1_500_000;
+/** Version of the offline copy; 2 = events carry their category. */
+const SAVE_VERSION = 2;
 
 export function toCalEvent(calendarId: string, g: GEvent): CalEvent {
   const allDay = !!g.start.date;
@@ -248,7 +250,7 @@ export class EventStore {
       const raw = window.localStorage.getItem(this.storageKey());
       if (!raw) return;
       const data = JSON.parse(raw);
-      if (data?.v !== 1 || data.account !== this.account()) return;
+      if (data?.v !== SAVE_VERSION || data.account !== this.account()) return;
       for (const [k, at, used, list] of data.chunks as [string, number, number, GEvent[]][]) {
         const calId = k.slice(0, k.lastIndexOf("|"));
         const events = list.map((g) => toCalEvent(calId, g));
@@ -279,7 +281,7 @@ export class EventStore {
         size += len;
         out.push(item);
       }
-      window.localStorage.setItem(this.storageKey(), JSON.stringify({ v: 1, account: this.account(), chunks: out }));
+      window.localStorage.setItem(this.storageKey(), JSON.stringify({ v: SAVE_VERSION, account: this.account(), chunks: out }));
     } catch (e) {
       console.warn("[mark-calendar] cache save", e);
     }

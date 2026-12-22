@@ -6,10 +6,11 @@ import timeGridPlugin from "@fullcalendar/timegrid";
 import listPlugin from "@fullcalendar/list";
 import interactionPlugin from "@fullcalendar/interaction";
 import type MarkCalendarPlugin from "./main";
-import { EVENT_COLORS, textColorFor } from "./google";
+import { textColorFor } from "./google";
+import { eventColor, hasLabels, keepLabel, pickOf, pickOptions } from "./labels";
 import type { CalEvent } from "./store";
 import { ymd } from "./store";
-import { colorOptions, EventDetailsModal, EventEditModal } from "./modal";
+import { EventDetailsModal, EventEditModal } from "./modal";
 import { WeatherPanel } from "./weatherPanel";
 import { icon as wIcon, type Forecast } from "./weather";
 import { VIEW_LABELS } from "./settings";
@@ -17,6 +18,7 @@ import { TimeZoom, ZOOM_STEP } from "./zoom";
 import { SwipeNav } from "./swipe";
 
 export const VIEW_TYPE = "mark-calendar-view";
+export const LABELS_HINT = "Щоб показати категорії та їхні кольори з Google, потрібен ще один дозвіл. Натисніть, щоб підключити Google знову (налаштування не зникнуть).";
 /** A press at least this long counts as "hold" (FullCalendar starts a drag after 350 ms). */
 const HOLD_MS = 330;
 
@@ -27,6 +29,7 @@ export class CalendarView extends ItemView {
   private resizeObs: ResizeObserver | null = null;
   private unsub: (() => void) | null = null;
   private byKey = new Map<string, CalEvent>();
+  private labelsHint: HTMLElement | null = null;
   private zoom: TimeZoom | null = null;
   private zoomSaveTimer = 0;
   private swipe: SwipeNav | null = null;
@@ -64,6 +67,11 @@ export class CalendarView extends ItemView {
       hint.setText("Google Calendar не підключено. Відкрийте налаштування плагіна «Mark Calendar».");
       hint.onclick = () => this.plugin.openSettings();
     }
+    const labelsHint = root.createDiv({ cls: "mc-connect-hint" });
+    this.labelsHint = labelsHint;
+    labelsHint.setText(LABELS_HINT);
+    labelsHint.onclick = () => this.plugin.connectGoogle();
+    this.updateLabelsHint();
 
     const calEl = root.createDiv({ cls: "mc-calendar" });
     const views = "dayGridMonth,timeGridWeek,timeGridThreeDay,timeGridDay,listWeek";
@@ -103,6 +111,7 @@ export class CalendarView extends ItemView {
       events: (info, ok, fail) => {
         this.plugin.store.range(info.start, info.end).then((list) => {
           this.byKey.clear();
+          this.plugin.noticeEvents(list);
           ok(list.map((e) => this.toInput(e)));
           if (this.plugin.store.lastError) new Notice(`Календар: ${this.plugin.store.lastError}`);
         }, fail);
@@ -160,6 +169,7 @@ export class CalendarView extends ItemView {
     });
     this.calendar.render();
     this.addWeatherButton(calEl);
+    this.addStatsButton(calEl);
 
     // Measure every finger press, so a hold on an event (= move) is not also taken as a tap (= edit).
     if (mobile) {
@@ -207,9 +217,13 @@ export class CalendarView extends ItemView {
       window.requestAnimationFrame(update);
       window.setTimeout(update, 500);
     }
-    this.unsub = this.plugin.store.onChange(() => this.calendar?.refetchEvents());
+    this.unsub = this.plugin.store.onChange(() => { this.updateLabelsHint(); this.calendar?.refetchEvents(); });
 
     if (s.weatherEnabled) this.loadWeather(false);
+  }
+
+  private updateLabelsHint(): void {
+    this.labelsHint?.toggleClass("mc-hidden", !this.plugin.google.labelsDenied);
   }
 
   /** How much of the view's bottom is covered by Obsidian's mobile bottom bar → CSS var. */
@@ -250,6 +264,7 @@ export class CalendarView extends ItemView {
 
   refresh(): void {
     this.plugin.store.refresh();
+    this.plugin.syncLabels().catch((e) => console.warn("[mark-calendar] categories", e));
     if (this.plugin.settings.weatherEnabled) this.loadWeather(true);
   }
 
@@ -261,7 +276,7 @@ export class CalendarView extends ItemView {
 
   // ---------- helpers ----------
 
-  /** Right-click menu on an event: Google's colours (saved to Google at once), note, edit. */
+  /** Right-click menu on an event: Google's categories / colours (saved to Google at once), note, edit. */
   private eventMenu(ev: CalEvent, e: MouseEvent): void {
     const cal = this.plugin.calendarById(ev.calendarId);
     const actions = this.plugin.modalActions();
@@ -270,12 +285,12 @@ export class CalendarView extends ItemView {
     if (!cal?.readOnly) {
       menu.addItem((i) => i.setTitle("Редагувати").setIcon("pencil").onClick(() => new EventEditModal(this.app, actions, { existing: ev }).open()));
       menu.addSeparator();
-      const current = ev.g.colorId ?? "";
-      for (const [id, hex, name] of colorOptions(cal?.color ?? "#4ca8df")) {
+      const current = pickOf(ev.g, cal);
+      for (const [id, hex, name] of pickOptions(cal)) {
         menu.addItem((i) => {
           i.setTitle(name).setIcon(id === current ? "check-circle-2" : "circle").onClick(async () => {
             try { await actions.setColor(ev, id); }
-            catch (err: any) { new Notice(`Колір не змінено: ${err.message ?? String(err)}`, 8000); }
+            catch (err: any) { new Notice(`${hasLabels(cal) ? "Категорію" : "Колір"} не змінено: ${err.message ?? String(err)}`, 8000); }
           });
           const iconEl: HTMLElement | undefined = (i as any).iconEl;
           if (iconEl) { iconEl.addClass("mc-menu-swatch"); iconEl.style.setProperty("--mc-swatch", hex); }
@@ -286,7 +301,7 @@ export class CalendarView extends ItemView {
   }
 
   private colorOf(ev: CalEvent): string {
-    return (ev.g.colorId && EVENT_COLORS[ev.g.colorId]) || this.plugin.calendarById(ev.calendarId)?.color || "#4ca8df";
+    return eventColor(ev.g, this.plugin.calendarById(ev.calendarId));
   }
 
   private toInput(ev: CalEvent): EventInput {
@@ -316,7 +331,7 @@ export class CalendarView extends ItemView {
       ? { start: { date: ymd(e.start), dateTime: null, timeZone: null }, end: { date: ymd(end), dateTime: null, timeZone: null } }
       : { start: { dateTime: e.start.toISOString(), date: null, timeZone: tz }, end: { dateTime: end.toISOString(), date: null, timeZone: tz } };
     try {
-      const updated = await this.plugin.google.patchEvent(ev.calendarId, ev.g.id, patch);
+      const updated = await this.plugin.google.patchEvent(ev.calendarId, ev.g.id, { ...patch, ...keepLabel(ev.g) });
       this.plugin.store.upsert(ev.calendarId, updated);
     } catch (err: any) {
       revert();
@@ -338,6 +353,17 @@ export class CalendarView extends ItemView {
       w.setAttr("title", `${Math.round(d.max)}° / ${Math.round(d.min)}°, опади ${d.precipProb}%`);
     }
     return { domNodes: [wrap] };
+  }
+
+  private addStatsButton(calEl: HTMLElement): void {
+    const chunk = calEl.querySelector(".fc-header-toolbar .fc-toolbar-chunk:last-child");
+    if (!chunk) return;
+    const b = createEl("button", { cls: "mc-stats-btn" });
+    setIcon(b, "chart-column");
+    if (!b.querySelector("svg")) setIcon(b, "bar-chart-2"); // older Obsidian icon set
+    b.setAttr("aria-label", "Статистика часу");
+    b.onclick = () => this.plugin.activateStats();
+    chunk.prepend(b);
   }
 
   private addWeatherButton(calEl: HTMLElement): void {

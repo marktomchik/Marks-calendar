@@ -1,3 +1,11 @@
+/** A category ("event label") of a Google calendar. */
+export interface EventLabel {
+  id: string;
+  /** May be empty: Google lets a category have just a colour. */
+  name: string;
+  color: string;
+}
+
 export interface CalendarInfo {
   id: string;
   name: string;
@@ -8,6 +16,8 @@ export interface CalendarInfo {
   /** Colour of the calendar in Google; `color` follows it unless the user picked their own. */
   googleColor?: string;
   customColor?: boolean;
+  /** Categories from Google; missing until they could be read. */
+  labels?: EventLabel[];
 }
 
 export interface GoogleTokens {
@@ -51,6 +61,10 @@ export interface Settings {
   weatherLat: number;
   weatherLon: number;
   weatherPanelOpen: boolean;
+
+  /** Statistics tab: last chosen period, and whether future events count too. */
+  statsPeriod: string;
+  statsPlanned: boolean;
 }
 
 export const DEFAULT_TEMPLATE =
@@ -87,6 +101,9 @@ export const DEFAULT_SETTINGS: Settings = {
   weatherLat: 50.0647,
   weatherLon: 19.945,
   weatherPanelOpen: true,
+
+  statsPeriod: "month",
+  statsPlanned: false,
 };
 
 export const VIEW_LABELS: Record<string, string> = {

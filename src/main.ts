@@ -6,7 +6,9 @@ import { SidebarSwipeGuard } from "./swipeGuard";
 import { LinkedNotes } from "./notes";
 import { Reminders } from "./reminders";
 import { WeatherService, searchPlaces } from "./weather";
-import { CalendarView, VIEW_TYPE } from "./view";
+import { categoryOf, hasLabels, labelName, pickOf, pickPatch, withPick } from "./labels";
+import { CalendarView, LABELS_HINT, VIEW_TYPE } from "./view";
+import { StatsView, STATS_VIEW_TYPE } from "./statsView";
 import { EventEditModal, EventModalActions } from "./modal";
 import { MobileAuthModal } from "./authModal";
 import { LinkLoginModal, QrConfirmModal, QrShowModal, parseProtocolParams, scanQrAndConnect } from "./qrLogin";
@@ -50,15 +52,17 @@ export default class MarkCalendarPlugin extends Plugin {
     this.notes.register((ref) => this.registerEvent(ref));
 
     this.registerView(VIEW_TYPE, (leaf) => new CalendarView(leaf, this));
+    this.registerView(STATS_VIEW_TYPE, (leaf) => new StatsView(leaf, this));
     this.addRibbonIcon("calendar-days", "Відкрити календар", () => this.activateView());
 
     this.addCommand({ id: "open", name: "Відкрити календар", callback: () => this.activateView() });
     this.addCommand({ id: "open-tab", name: "Відкрити календар у новій вкладці", callback: () => this.activateView(true) });
+    this.addCommand({ id: "stats", name: "Статистика часу за категоріями", callback: () => this.activateStats() });
     this.addCommand({
       id: "new-event", name: "Нова подія",
       callback: () => new EventEditModal(this.app, this.modalActions(), { start: nextHalfHour() }).open(),
     });
-    this.addCommand({ id: "refresh", name: "Оновити події", callback: () => this.views().forEach((v) => v.refresh()) });
+    this.addCommand({ id: "refresh", name: "Оновити події", callback: () => { this.views().forEach((v) => v.refresh()); this.statsViews().forEach((v) => v.refresh()); } });
     this.addCommand({ id: "today", name: "Перейти на сьогодні", callback: () => this.views().forEach((v) => v.today()) });
     this.addCommand({ id: "zoom-in", name: "Масштаб часу: детальніше", callback: () => this.views().forEach((v) => v.zoomIn()) });
     this.addCommand({ id: "zoom-out", name: "Масштаб часу: компактніше", callback: () => this.views().forEach((v) => v.zoomOut()) });
@@ -82,11 +86,13 @@ export default class MarkCalendarPlugin extends Plugin {
 
     // Periodic background refresh of open views (cached events stay on screen meanwhile).
     this.registerInterval(window.setInterval(() => {
-      if (this.views().length && !document.hidden) this.store.refresh();
+      if (!this.anyViewOpen() || document.hidden) return;
+      this.store.refresh();
+      if (Date.now() - this.labelsAt > 30 * 60_000) this.syncLabels().catch((e) => console.warn("[mark-calendar] categories", e));
     }, Math.max(1, this.settings.refreshMinutes) * 60_000));
     // Phone: returning to Obsidian re-checks events that may have changed meanwhile.
     this.registerDomEvent(document, "visibilitychange", () => {
-      if (!document.hidden && this.views().length && this.store.hasStale()) this.store.rerender();
+      if (!document.hidden && this.anyViewOpen() && this.store.hasStale()) this.store.rerender();
     });
 
     this.app.workspace.onLayoutReady(() => {
@@ -95,6 +101,8 @@ export default class MarkCalendarPlugin extends Plugin {
       // Keep calendar names / colours in sync with Google (at most twice a day).
       if (this.google.connected && Date.now() - (this.settings.calendarsSyncedAt || 0) > 12 * 3_600_000) {
         window.setTimeout(() => this.refreshCalendarList().catch((e) => console.warn("[mark-calendar] calendar list", e)), 3000);
+      } else if (this.google.connected) {
+        window.setTimeout(() => this.syncLabels().catch((e) => console.warn("[mark-calendar] categories", e)), 1500);
       }
     });
   }
@@ -120,6 +128,24 @@ export default class MarkCalendarPlugin extends Plugin {
 
   views(): CalendarView[] {
     return this.app.workspace.getLeavesOfType(VIEW_TYPE).map((l) => l.view).filter((v): v is CalendarView => v instanceof CalendarView);
+  }
+
+  statsViews(): StatsView[] {
+    return this.app.workspace.getLeavesOfType(STATS_VIEW_TYPE).map((l) => l.view).filter((v): v is StatsView => v instanceof StatsView);
+  }
+
+  private anyViewOpen(): boolean {
+    return this.views().length + this.statsViews().length > 0;
+  }
+
+  async activateStats(): Promise<void> {
+    const ws = this.app.workspace;
+    let leaf = ws.getLeavesOfType(STATS_VIEW_TYPE)[0];
+    if (!leaf) {
+      leaf = ws.getLeaf("tab");
+      await leaf.setViewState({ type: STATS_VIEW_TYPE, active: true });
+    }
+    ws.revealLeaf(leaf);
   }
 
   async activateView(newTab = false): Promise<void> {
@@ -159,7 +185,9 @@ export default class MarkCalendarPlugin extends Plugin {
 
   async openNote(ev: CalEvent): Promise<void> {
     try {
-      const file = await this.notes.openOrCreate(ev, this.calendarById(ev.calendarId)?.name ?? "");
+      const cal = this.calendarById(ev.calendarId);
+      const category = categoryOf(ev, cal);
+      const file = await this.notes.openOrCreate(ev, cal?.name ?? "", category.labelled ? category.name : "");
       await this.app.workspace.getLeaf(Platform.isMobile ? false : "tab").openFile(file);
     } catch (e: any) {
       new Notice(`Не вдалося відкрити нотатку: ${e.message ?? e}`);
@@ -220,14 +248,15 @@ export default class MarkCalendarPlugin extends Plugin {
           }
         }
       },
-      setColor: async (ev, colorId) => {
+      setColor: async (ev, pick) => {
         if (!this.google.connected) throw new Error("Google не підключено — відкрийте налаштування Mark Calendar і натисніть «Підключити»");
-        if ((ev.g.colorId ?? "") === colorId) return;
+        const cal = this.calendarById(ev.calendarId);
+        if (pickOf(ev.g, cal) === pick) return;
         const prev = ev.g;
         // Show the new colour at once; roll back if Google refuses.
-        this.store.upsert(ev.calendarId, { ...prev, colorId: colorId || undefined });
+        this.store.upsert(ev.calendarId, withPick(prev, cal, pick));
         try {
-          const updated = await this.google.patchEvent(ev.calendarId, prev.id, { colorId: colorId || null });
+          const updated = await this.google.patchEvent(ev.calendarId, prev.id, pickPatch(cal, pick));
           this.store.upsert(ev.calendarId, updated);
         } catch (e) {
           this.store.upsert(ev.calendarId, prev);
@@ -251,7 +280,7 @@ export default class MarkCalendarPlugin extends Plugin {
       // Follow the colour from Google unless it was changed here. Older settings have no flag:
       // treat a colour that differs from Google's as the user's own.
       const custom = o.customColor ?? (o.color !== (o.googleColor ?? c.color));
-      return { ...c, enabled: o.enabled, color: custom ? o.color : c.color, customColor: custom };
+      return { ...c, labels: o.labels, enabled: o.enabled, color: custom ? o.color : c.color, customColor: custom };
     });
     this.settings.calendarsSyncedAt = Date.now();
     if (!this.calendarById(this.settings.defaultCalendarId)?.enabled) {
@@ -259,6 +288,58 @@ export default class MarkCalendarPlugin extends Plugin {
     }
     await this.saveSettings();
     this.store.rerender();
+    await this.syncLabels().catch((e) => console.warn("[mark-calendar] categories", e));
+  }
+
+  private labelsAt = 0;
+  private syncingLabels: Promise<void> | null = null;
+
+  /** Reads the categories (names, colours) of the visible calendars from Google. */
+  syncLabels(): Promise<void> {
+    this.syncingLabels ??= (async () => {
+      if (!this.google.connected) return;
+      this.labelsAt = Date.now();
+      const denied = this.google.labelsDenied;
+      let changed = false;
+      await Promise.all(this.settings.calendars.filter((c) => c.enabled).map(async ({ id }) => {
+        const labels = await this.google.getLabels(id);
+        const cal = this.calendarById(id); // the list may have been replaced meanwhile
+        if (!labels || !cal || JSON.stringify(labels) === JSON.stringify(cal.labels ?? [])) return;
+        cal.labels = labels;
+        changed = true;
+      }));
+      if (changed) await this.saveSettings();
+      if (changed || denied !== this.google.labelsDenied) this.store.rerender();
+    })().finally(() => (this.syncingLabels = null));
+    return this.syncingLabels;
+  }
+
+  /** Events use a category we haven't seen (just created in Google): read the list again, at most once a minute. */
+  noticeEvents(events: CalEvent[]): void {
+    if (this.google.labelsDenied || Date.now() - this.labelsAt < 60_000) return;
+    const known = new Map(this.settings.calendars.map((c) => [c.id, new Set(c.labels?.map((l) => l.id))]));
+    if (events.some((e) => e.g.eventLabelId && !known.get(e.calendarId)?.has(e.g.eventLabelId))) {
+      this.syncLabels().catch((e) => console.warn("[mark-calendar] categories", e));
+    }
+  }
+
+  /** Google sign-in; also used to sign in again (new permissions) without losing the calendar settings. */
+  async connectGoogle(onDone: () => void = () => this.refreshSettingsTab()): Promise<void> {
+    const before = this.settings.tokens?.email;
+    const done = () => {
+      if (before && this.settings.tokens?.email !== before) this.store.clear();
+      this.store.refresh();
+      onDone();
+    };
+    if (!Platform.isDesktopApp) { new MobileAuthModal(this.app, this, done).open(); return; }
+    try {
+      await this.google.connect();
+      await this.refreshCalendarList();
+      new Notice(this.google.labelsDenied
+        ? "Google підключено, але без дозволу на категорії — підключіться ще раз і поставте всі галочки."
+        : "Google Calendar підключено ✅", 8000);
+    } catch (e: any) { new Notice(e.message ?? String(e)); }
+    done();
   }
 }
 
@@ -304,22 +385,18 @@ class MarkCalendarSettingTab extends PluginSettingTab {
       acc.addButton((b) => b.setButtonText("Оновити список календарів").onClick(async () => {
         try { await p.refreshCalendarList(); this.display(); } catch (e: any) { new Notice(e.message); }
       }));
+      if (p.google.labelsDenied) acc.setDesc(LABELS_HINT);
+      acc.addButton((b) => {
+        b.setButtonText("Підключити знову").onClick(() => { b.setDisabled(true); p.connectGoogle(() => this.display()); });
+        if (p.google.labelsDenied) b.setCta();
+      });
       acc.addButton((b) => b.setButtonText("Відключити").setWarning().onClick(async () => {
         await p.google.disconnect(); s.calendars = []; await save(); p.store.clear(); this.display();
       }));
     } else {
       acc.addButton((b) => b.setButtonText("Підключити").setCta().onClick(async () => {
-        if (!Platform.isDesktopApp) {
-          new MobileAuthModal(this.app, p, () => this.display()).open();
-          return;
-        }
-        b.setDisabled(true).setButtonText("Чекаю на браузер…");
-        try {
-          await p.google.connect();
-          await p.refreshCalendarList();
-          new Notice("Google Calendar підключено ✅");
-        } catch (e: any) { new Notice(e.message ?? String(e)); }
-        this.display();
+        if (Platform.isDesktopApp) b.setDisabled(true).setButtonText("Чекаю на браузер…");
+        await p.connectGoogle(() => this.display());
       }));
     }
 
@@ -351,12 +428,12 @@ class MarkCalendarSettingTab extends PluginSettingTab {
       new Setting(containerEl).setName("Календарі").setHeading();
       containerEl.createDiv({
         cls: "setting-item-description",
-        text: "Кольори календарів беруться з Google і оновлюються самі. Якщо змінити колір тут — він залишиться вашим (↺ повертає колір Google). Колір окремої події — у вікні «Редагувати».",
+        text: "Кольори календарів беруться з Google і оновлюються самі. Якщо змінити колір тут — він залишиться вашим (↺ повертає колір Google). Категорії подій (назви й кольори) теж беруться з Google; вибрати категорію можна у вікні події.",
       });
       for (const c of s.calendars) {
         const row = new Setting(containerEl)
           .setName(c.name)
-          .setDesc(c.readOnly ? "лише перегляд" : "");
+          .setDesc([c.readOnly ? "лише перегляд" : "", hasLabels(c) ? `Категорії: ${c.labels!.map(labelName).join(", ")}` : ""].filter(Boolean).join(" · "));
         if (c.customColor && c.googleColor && c.googleColor !== c.color) {
           row.addExtraButton((b) => b.setIcon("rotate-ccw").setTooltip("Повернути колір з Google").onClick(async () => {
             c.color = c.googleColor!; c.customColor = false; await save(); p.store.rerender(); this.display();
@@ -365,7 +442,7 @@ class MarkCalendarSettingTab extends PluginSettingTab {
         row.addColorPicker((cp) => cp.setValue(c.color).onChange(async (v) => {
             c.color = v; c.customColor = v !== c.googleColor; await save(); p.store.rerender();
           }))
-          .addToggle((t) => t.setValue(c.enabled).onChange(async (v) => { c.enabled = v; await save(); p.store.rerender(); }));
+          .addToggle((t) => t.setValue(c.enabled).onChange(async (v) => { c.enabled = v; await save(); p.store.rerender(); if (v) p.syncLabels().catch(() => undefined); }));
       }
       new Setting(containerEl).setName("Календар для нових подій").addDropdown((d) => {
         s.calendars.filter((c) => !c.readOnly).forEach((c) => d.addOption(c.id, c.name));
@@ -408,7 +485,7 @@ class MarkCalendarSettingTab extends PluginSettingTab {
       t.setValue(s.notesFolder).onChange(async (v) => { s.notesFolder = v.trim(); p.notes.reset(); await save(); }));
     new Setting(containerEl)
       .setName("Шаблон нотатки")
-      .setDesc("Змінні: {{title}} {{date}} {{isoDate}} {{time}} {{duration}} {{location}} {{calendar}} {{description}} {{link}}")
+      .setDesc("Змінні: {{title}} {{date}} {{isoDate}} {{time}} {{duration}} {{location}} {{calendar}} {{category}} {{description}} {{link}}")
       .addTextArea((t) => {
         t.setValue(s.noteTemplate).onChange(async (v) => { s.noteTemplate = v; await save(); });
         t.inputEl.rows = 7;
